@@ -1,7 +1,6 @@
 ---
 description: Full-history audit of a shared-context feature
 argument-hint: <feature-slug>
-model: claude-opus-4-7
 ---
 
 Full audit of feature **$ARGUMENTS**. Protocol: `framework/README.md` §2 → Full audit.

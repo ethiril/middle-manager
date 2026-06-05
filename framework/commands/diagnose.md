@@ -1,7 +1,6 @@
 ---
 description: Analyze diagnostics-mode traces for a feature — agent pathing, index hit-rate, protocol deviations
 argument-hint: <feature-slug>
-model: claude-opus-4-7
 ---
 
 Analyze framework usage for feature **$ARGUMENTS** from diagnostics-mode traces. Read-only — reports how agents actually moved through the framework so we can improve it. Writes nothing to shared-context.

@@ -1,7 +1,6 @@
 ---
 description: Add or update one entry in globals/<project>/ — a shared architecture decision, convention, or glossary term
 argument-hint: <project> <category> <slug>
-model: claude-opus-4-7
 ---
 
 Add a global entry for project **$ARGUMENTS**. The argument is three whitespace-separated tokens: `<project> <category> <slug>`. Example: `/global-add dollargps architecture auth-token-rotation`.

@@ -1,7 +1,6 @@
 ---
 description: Join an existing shared-context feature as a new repo
 argument-hint: <feature-slug>
-model: claude-opus-4-7
 ---
 
 Join feature **$ARGUMENTS** — announce your repo's presence and write your first status.

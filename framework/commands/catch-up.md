@@ -1,7 +1,6 @@
 ---
 description: Catch-up resume on a shared-context feature (new session or after a break)
 argument-hint: <feature-slug>
-model: claude-opus-4-7
 ---
 
 Catch-up on feature **$ARGUMENTS**. Protocol: `framework/README.md` §2 + this file. Reports state + next action; doesn't write inbox responses (use `/resume` for that).
