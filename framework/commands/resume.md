@@ -1,7 +1,6 @@
 ---
 description: Resume work on a shared-context feature — load state, clear inbox, continue
 argument-hint: <feature-slug>
-model: claude-opus-4-7
 ---
 
 Resume on feature **$ARGUMENTS**. Light state-load → apply pivots → pull inbox → respond.

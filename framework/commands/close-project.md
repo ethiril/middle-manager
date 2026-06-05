@@ -1,7 +1,6 @@
 ---
 description: Close out a shared-context feature (mark done or paused)
 argument-hint: <feature-slug> [done|paused] <one-line reason>
-model: claude-opus-4-7
 ---
 
 Close feature **$ARGUMENTS**.

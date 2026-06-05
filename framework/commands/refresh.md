@@ -1,7 +1,6 @@
 ---
 description: Refresh Mission Control — write a fresh orchestrator snapshot + dashboard + index
 argument-hint: <feature-slug>
-model: claude-opus-4-7
 ---
 
 Refresh Mission Control for feature **$ARGUMENTS**.

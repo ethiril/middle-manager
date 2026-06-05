@@ -1,7 +1,6 @@
 ---
 description: Review + refactor + test-verify the current branch's changes — never the whole repo
 argument-hint: <feature-slug>
-model: claude-opus-4-7
 ---
 
 Tighten the current branch's changes for feature **$ARGUMENTS**. Critical review, language-aware refactor, test audit, mutation verification — strictly scoped to what this branch added or modified.

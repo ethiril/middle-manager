@@ -1,7 +1,6 @@
 ---
 description: Write a digest + cursor before /clear so the next session resumes cheaply
 argument-hint: <feature-slug>
-model: claude-opus-4-7
 ---
 
 Handoff on feature **$ARGUMENTS** before `/clear` or session end. Protocol: `framework/README.md` §2 → Session end.
