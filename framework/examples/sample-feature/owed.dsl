@@ -1,0 +1,2 @@
+2026-01-10T10:30:00Z api owes: [fy] to worker confirming prod deploy of the enqueue path | trigger: prod deploy | refs: digest/2026-01-10T10-30-00Z-api.md
+2026-01-10T09:30:00Z worker owes: [a] confirming consumer dequeues against welcome-email-job v1.0.0 | trigger: staging verify | refs: log/2026-01-10T09-30-00Z-api-cc-shipped.dsl | done: 2026-01-10T10:15:00Z refs: log/2026-01-10T10-15-00Z-worker-a-consumer-wired.dsl

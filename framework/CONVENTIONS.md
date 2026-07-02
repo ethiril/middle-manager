@@ -53,7 +53,7 @@ type: orchestrator-snapshot
 author: orchestrator
 at: 2026-05-15T14:30:00Z
 covers_since: 2026-05-13T09-00-00-orchestrator.md     # prior snapshot, or null
-status: on-track | at-risk | blocked | done | paused
+status: on-track | at-risk | blocked | blocked-on-human | done | paused
 trigger: manual | digest-hook | bootstrap
 trigger_digest: digest/2026-05-15T14-23-00-backend.md # only when trigger == digest-hook
 summary: One sentence (≤ 30 words) — headline of the snapshot. Required.
@@ -135,7 +135,7 @@ Pull before editing, push immediately after.
 Use `/bootstrap <slug>` from any agent session in a participating repo. The slash command (see [`commands/bootstrap.md`](./commands/bootstrap.md)) handles the whole flow:
 
 1. Auto-wires shared-context Read/Write permissions into the bootstrapping repo's `.claude/settings.local.json` (one-time per repo).
-2. Scaffolds `features/<slug>/` directory tree.
+2. Scaffolds `features/<slug>/` directory tree — lazily (v4): only `digest/`, `log/`, `cursors/`; `decisions/`, `tickets/`, `contracts/` appear on first write, `repos/` + `orchestrator/` at wrap-up. **Light mode** (`--light`, or auto for single-repo features) skips steps 4–6 entirely — no positional, no announcement, no snapshot; `/join` later upgrades to the full scaffold.
 3. Copies `templates/MISSION.md` to `features/<slug>/MISSION.md` and walks you through Goal / Scope / Repos / Success criteria.
 4. Writes the founding repo's first positional status under `repos/<self>/`.
 5. Drops a `[fy]` announcement DSL log entry so other repos can discover the feature.
@@ -169,14 +169,18 @@ Files under `log/`, `digest/`, `decisions/`, `contracts/`, `repos/<self>/`, `cur
 
 ### Lint enforcement
 
-`bin/hook-lint.sh` runs as `PreToolUse` on `Write`. Default mode: warn (stderr + write proceeds). Set `SHARED_CONTEXT_LINT_MODE=block` to exit 2 — Claude Code surfaces the message as a system reminder so the agent re-plans.
+`bin/hook-lint.sh` runs as `PreToolUse` on `Write`. Default mode: **block** (exit 2 — Claude Code surfaces the message as a system reminder so the agent re-plans). Set `SHARED_CONTEXT_LINT_MODE=warn` to downgrade to stderr warnings that let the write proceed.
 
 What the lint checks:
 
 - **Body word budgets** (table above) for every supported artefact type.
 - **Log `from:` identity** is listed in `AGENTS.md` (both DSL and legacy md log entries).
 - **Positional repo-status schema** — every `.positional` file must have exactly 9 `|`-separated fields, and its first field (the `repo:`) must match the `<repo>` segment of its path. Catches "wrote into another repo's `repos/<them>/`" and missing-pipe parse errors before the dashboard silently drops the row.
-- **Cursor frontmatter shape** — `cursors/<repo>/current.md` must declare all required keys (`type`, `repo`, `at`, `last_checkpoint_read`, `last_log_read`, `last_pivot_read`, `contracts_synced`, `last_decision_read`); null values are fine but the keys must be present. The `repo:` value must match the path segment.
+- **Cursor frontmatter shape** — `cursors/<repo>/current.md` must declare all required keys (`type`, `repo`, `at`, `last_checkpoint_read`, `last_log_read`, `last_pivot_read`, `contracts_synced`, `last_decision_read`); null values are fine for the `last_*` keys, but `contracts_synced` must be a **map** — `{}` when empty, else `api: filename` lines (never a list). The `repo:` value must match the path segment.
+- **Canonical filenames (v4)** — timestamped artefacts start with a Z-suffixed UTC stamp (`YYYY-MM-DDTHH-MM-SSZ-`); kind-coded log slugs use the kind code (`-ak-`, `-pv-`; `-ack-`/`-pivot-` rejected) and must match the inline `[kind]` tag.
+- **Single log grammar (v4)** — a log `.dsl` file is exactly one `from > to [kind] @at: …` line; multi-line `ev:/at:/fr:/to:` block forms are rejected.
+- **Digest frontmatter (v4)** — `author:` (or legacy `repo:`) and `summary:` required; `summary:` single-line only (no `>` block scalars).
+- **Obligation ledger** — each `owed.dsl` line parses as `<iso> <repo> owes: … | trigger: … | refs: …` and names a `trigger:`.
 
 **Opt-out for genuinely oversize artifacts** (e.g. an RFC-shaped `ask`): make the first non-blank body line, immediately after the frontmatter:
 
@@ -201,6 +205,15 @@ When a repo finishes its work on a feature but the feature isn't fully closed (o
 2. Optionally: a single `[fy]` log line if it's worth announcing ("test-repo-1 done; output is X; see Y").
 
 No protocol change — just a documented pattern. `/close-project` is the right verb only when the *whole feature* is wrapping up.
+
+### Signalling "waiting on the human"
+
+When progress is gated on something only the human can do (deploy, approval, credentials, a decision):
+
+1. In your positional, prefix the blocker with `human:` — e.g. `blocked_on: human: deploy subs-gw build 214 to prod`. The dashboard pins human-gated blockers to the top of "Needs your attention" and they don't age out.
+2. If the *whole feature* is parked on the human, the snapshot (yours at bootstrap, or the orchestrator's at `/refresh`) sets `status: blocked-on-human`.
+
+This is how a feature avoids the false `active`/"on-track" state while it sits parked for weeks behind a human action. The render layer also flags any `active` feature with no content write for 14+ days: "idle — close or pause?".
 
 ---
 

@@ -1,16 +1,18 @@
 ---
 description: Bootstrap a new shared-context feature folder (4-phase workshop)
-argument-hint: <feature-slug>
+argument-hint: <feature-slug> [--light]
 ---
 
 Bootstrap new feature **$ARGUMENTS** as a *workshop*: scaffold instantly, then walk the human through intake → scope-out → planning. Each phase commits to `MISSION.md` so a `/clear` mid-workshop doesn't lose progress.
 
-**Format note (see README §7):** `log/`, `repos/`, `contracts/` use compact formats. Everything else (MISSION, decisions, digest, orchestrator, cursor) is YAML+body.
+**Format note (see README §7, v4):** `log/`, `repos/`, `contracts/` use compact formats; filename timestamps carry the `Z` suffix (`date -u +"%Y-%m-%dT%H-%M-%SZ"`). Everything else (MISSION, decisions, digest, orchestrator, cursor) is YAML+body.
+
+**Light mode** (`--light` flag, or auto-selected at wrap-up when `## Repos involved` lists exactly one repo): single-repo features skip the multi-repo ceremony — no positional, no orchestrator snapshot, no join announcement. The retro measured ~5:1 boilerplate-to-content for single-repo features under the full scaffold. A later `/join` upgrades a light feature to the full scaffold.
 
 ### Hard rules
 
 - **Do not create `overview/`.** Deprecated.
-- **Do not skip the orchestrator snapshot at the end of phase 4.** Until it exists, `/catch-up` and `/resume` fall back to a degraded path.
+- **Do not skip the orchestrator snapshot at the end of phase 4** (full mode only — light mode has none by design). Until it exists, `/catch-up` and `/resume` fall back to a degraded path.
 - **Detect resume-mid-bootstrap.** If `features/$ARGUMENTS/MISSION.md` already exists, read it and jump to the first phase whose section is still empty/placeholder. Don't re-do completed phases.
 
 ---
@@ -28,16 +30,18 @@ Do this immediately on invocation. No `AskUserQuestion`, no prose-with-the-user.
 
 **Permissions live globally now.** The shared-context bundle (`Read`, `Write`, `Edit`, `Bash(node …/render-dashboard.mjs)`, `Bash(date -u *)`) is managed by `setup-claude.sh` in `~/.claude/settings.json` — do **not** add these to per-repo `.claude/settings.local.json`. If you find they're missing on this machine (you'll see permission prompts during this session), tell the user to run `framework/bin/setup-claude.sh` and choose `apply`.
 
-**Framework version marker** — this is per-repo state. Open `.claude/settings.local.json` in your CWD and set top-level field `"shared_context_framework_version": 3`. Tells future `/resume` and `/catch-up` sessions in this repo that you've absorbed README §7 at v3.
+**Framework version marker** — this is per-repo state. Open `.claude/settings.local.json` in your CWD and set top-level field `"shared_context_framework_version": 4`. Tells future `/resume` and `/catch-up` sessions in this repo that you've absorbed README §7 at v4.
 
-Idempotent: skip if the marker is already present. If the file doesn't exist, create it with `{"shared_context_framework_version": 3}`.
+Idempotent: skip if the marker is already present. If the file doesn't exist, create it with `{"shared_context_framework_version": 4}`.
 
 ### 1b. Scaffold folders + empty MISSION
 
 ```bash
-mkdir -p features/$ARGUMENTS/{repos,contracts,decisions,digest,log,tickets,cursors,orchestrator}
+mkdir -p features/$ARGUMENTS/{digest,log,cursors}
 cp framework/templates/MISSION.md features/$ARGUMENTS/MISSION.md
 ```
+
+**Lazy scaffolding (v4):** do **not** create `decisions/`, `tickets/`, or `contracts/` — `mkdir -p` them on first write. Empty dirs sat dead-weight on every real feature. `repos/` and `orchestrator/` are created by the wrap-up (full mode) — light mode never needs them.
 
 `log/` starts empty. MISSION.md has the template placeholders (`<One paragraph...>`, `<bullet>`, etc.) — those mark sections as not-yet-filled.
 
@@ -166,7 +170,7 @@ If they have more to refine → loop back into 4b. If ready → continue to 4e.
 
 For each genuine unknown raised during 4b that concerns another repo (or all repos), write one DSL log file per question — single-concern rule, don't bundle.
 
-Path: `features/$ARGUMENTS/log/<UTC-ISO-timestamp>-<your-repo>-q-<short-slug>.dsl`. Grammar:
+Path: `features/$ARGUMENTS/log/<UTC-ISO-timestamp>Z-<your-repo>-q-<short-slug>.dsl`. Grammar:
 
 ```
 <your-repo> > <target-repo-or-all> [q] @<iso-with-colons>: <one-line question> | refs: MISSION.md | <body — 15-40 words of context>
@@ -184,9 +188,11 @@ These are the questions `/join` will surface and answer in joining repos. If the
 
 Only runs after phase 4 has produced a complete MISSION.md and the user has confirmed they're ready.
 
-### W1. First positional status
+**Pick the mode now.** `--light` was passed, or `## Repos involved` lists exactly one repo → **light mode**: skip W1–W3 entirely (no positional, no announcement, no snapshot — there's nobody to announce to and the digest is the checkpoint). Run W4 + W5. Tell the user the feature is light and that a later `/join` upgrades it. Otherwise continue with the full wrap-up:
 
-Path: `features/$ARGUMENTS/repos/<your-repo>/<UTC-ISO-timestamp>.positional`. Schema (9 fields, 8 pipes — see README §7 → repo status):
+### W1. First positional status (full mode)
+
+Path: `features/$ARGUMENTS/repos/<your-repo>/<UTC-ISO-timestamp>Z.positional` (`mkdir -p` the folder). Schema (9 fields, 8 pipes — see README §7 → repo status):
 
 ```
 repo|at|summary|current_goal|done|next|blocked_on|contracts_in_play|open_questions
@@ -200,9 +206,9 @@ Bootstrap-state line (everything empty but `summary` + `current_goal`):
 
 Eyeball the pipe count: 8 pipes, no more.
 
-### W2. `[fy]` announcement
+### W2. `[fy]` announcement (full mode)
 
-One file at `features/$ARGUMENTS/log/<UTC-ISO-timestamp>-<your-repo>-bootstrap.dsl`. Grammar:
+One file at `features/$ARGUMENTS/log/<UTC-ISO-timestamp>Z-<your-repo>-fy-bootstrap.dsl`. Grammar:
 
 ```
 <your-repo> > all [fy] @<iso-with-colons>: Feature bootstrapped — <one-line invitation>. | refs: MISSION.md, repos/<your-repo>/<iso>.positional | <body — 15-40 words MAX>
@@ -210,11 +216,11 @@ One file at `features/$ARGUMENTS/log/<UTC-ISO-timestamp>-<your-repo>-bootstrap.d
 
 **Don't recap MISSION** — `refs:` points at it. Body is for *delta* only: which other repos should `/join` (named), time-sensitive context, single critical gotcha. Leave empty if nothing.
 
-### W3. First orchestrator snapshot
+### W3. First orchestrator snapshot (full mode)
 
 You temporarily wear the orchestrator hat for this single write — your repo identity stays the same everywhere else.
 
-Path: `features/$ARGUMENTS/orchestrator/<UTC-ISO-timestamp>-orchestrator.md`. Frontmatter: `{type: orchestrator-snapshot, author: orchestrator, at: <iso-with-colons>, status: on-track, trigger: bootstrap, summary: <one sentence, ≤ 30 words>}`.
+Path: `features/$ARGUMENTS/orchestrator/<UTC-ISO-timestamp>Z-orchestrator.md` (`mkdir -p` the folder). Frontmatter: `{type: orchestrator-snapshot, author: orchestrator, at: <iso-with-colons>, status: on-track, trigger: bootstrap, summary: <one sentence, ≤ 30 words>}`.
 
 Body ≤ 150 words: `## Headline` paragraph saying "Feature bootstrapped — awaiting joins from <named repos>"; `## Where each repo stands` listing the founding repo + expected joiners as "(joining)"; `## Open for the human` = `Nothing — heads-down on initial setup.`. Skip "What shipped" and "Decisions made" — nothing has yet.
 

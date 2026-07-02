@@ -4,7 +4,10 @@
 // at every untrusted-data boundary.
 
 import { escapeHtml, inlineMd, blockMd, extractSection, extractSummary } from './markdown.mjs';
-import { rowFor, statusOf, isStale, staleReason, relativeTime, attentionItems } from './feature.mjs';
+import {
+  rowFor, statusOf, isStale, staleReason, relativeTime, attentionItems,
+  snapshotFreshness, deriveCurrentState,
+} from './feature.mjs';
 
 const FIRST_RAISED_PATTERN = /(—\s*first raised\s+\d{4}-\d{2}-\d{2})/gi;
 const STALE_PREFIX_PATTERN = /^STALE:\s*/i;
@@ -204,6 +207,38 @@ function renderBrowseStub(feature, basePath) {
 </details>`;
 }
 
+// Derived-state block shown when the orchestrator snapshot has been overtaken
+// by newer writes. Mirrors the _index.md derived section: banner + latest
+// positional per repo + latest digest headline per repo + open questions.
+function renderDerivedState(feature, freshness) {
+  const { digests, positionals, openQuestions } = deriveCurrentState(feature);
+
+  const positionalItems = positionals.map(status => {
+    const summary = extractSummary(status) || status.fm?.current_goal || '';
+    const blockedOn = (Array.isArray(status.fm?.blocked_on) ? status.fm.blocked_on : [])
+      .filter(Boolean)
+      .map(blocker => `<li class="stale"><span class="stale-badge">blocked</span> ${inlineMd(blocker)}</li>`)
+      .join('');
+    return `<li><strong>${escapeHtml(status.repo)}</strong> <span class="muted">${escapeHtml(status.fm?.at || '?')}</span>${summary ? ` — ${inlineMd(summary)}` : ''}${blockedOn ? `<ul>${blockedOn}</ul>` : ''}</li>`;
+  }).join('\n');
+
+  const digestItems = digests.map(digest => {
+    const summary = extractSummary(digest);
+    return `<li><strong>${escapeHtml(digest.repo)}</strong> <span class="muted">${escapeHtml(digest.fm?.at || digest.ts || '?')}</span> — ${inlineMd(summary || '')} <code>digest/${escapeHtml(digest.filename)}</code></li>`;
+  }).join('\n');
+
+  const questionItems = openQuestions.map(question => {
+    const recipients = Array.isArray(question.fm.to) ? question.fm.to.join(', ') : (question.fm.to || '?');
+    return `<li><strong>${escapeHtml(question.fm.from || '?')}</strong> → ${escapeHtml(recipients)} — ${inlineMd(extractSummary(question) || '')} <code>log/${escapeHtml(question.filename)}</code></li>`;
+  }).join('\n');
+
+  return `<div class="archived-banner stale-snapshot-banner"><span class="stale-badge">STALE SNAPSHOT</span> Snapshot from ${escapeHtml(freshness.snapshotAt || '?')} predates the newest write (${escapeHtml(freshness.latestWrite || '?')}). Showing derived state; run <code>/refresh ${escapeHtml(feature.slug)}</code> to re-synthesise.</div>
+    <h3>Current state (derived)</h3>
+    ${positionalItems ? `<h4>Latest repo positions</h4><ul>${positionalItems}</ul>` : ''}
+    ${digestItems ? `<h4>Latest digest per repo</h4><ul>${digestItems}</ul>` : ''}
+    ${questionItems ? `<h4>Open questions (no answer on file)</h4><ul>${questionItems}</ul>` : ''}`;
+}
+
 // Inner body of a feature card — everything inside `<div class="card-body">`.
 // Written inline into the standalone page AND as `dashboard-fragment.html`
 // for lazy fetch from the root dashboard, so two callers share this output.
@@ -214,6 +249,7 @@ function renderBrowseStub(feature, basePath) {
 // empty; the body fragment served to the root dashboard needs `features/<slug>/`
 // because the document it gets injected into is the repo root.
 export function renderFeatureBody(feature, { archived = false, staleDays, basePath = '' } = {}) {
+  const freshness = snapshotFreshness(feature);
   const orchestratorBody = feature.orchestrator?.body || '';
   const sections = {
     headline: extractSection(orchestratorBody, 'Headline').trim(),
@@ -229,7 +265,7 @@ export function renderFeatureBody(feature, { archived = false, staleDays, basePa
   const reposInvolved = extractSection(missionBody, 'Repos involved');
 
   const snapshotMeta = feature.orchestrator
-    ? `Snapshot: <code>${escapeHtml(feature.orchestrator.filename)}</code>`
+    ? `Snapshot: <code>${escapeHtml(feature.orchestrator.filename)}</code>${freshness.stale ? ' <span class="muted warning">(stale — derived state above is current)</span>' : ''}`
     : `<span class="muted warning">No orchestrator snapshot yet — showing static mission only.</span>`;
 
   const archivedBanner = archived
@@ -242,17 +278,30 @@ export function renderFeatureBody(feature, { archived = false, staleDays, basePa
 
   const slug = escapeHtml(feature.slug);
 
-  return `${archivedBanner}
-    ${sections.headline ? `<p class="headline">${inlineMd(sections.headline)}</p>` : ''}
-    <div class="snapshot-meta">${snapshotMeta}</div>
-
-    ${goalBlock}
-
+  // A stale snapshot's narrative sections collapse into a <details> below the
+  // derived state — visible on demand, but never masquerading as current.
+  const snapshotSections = `
     ${sections.repoStands ? `<h3>Where each repo stands</h3>${blockMd(sections.repoStands)}` : ''}
     ${sections.openForHuman ? `<h3>Open for the human</h3>${decorateOpenForHumanList(blockMd(sections.openForHuman))}` : ''}
     ${sections.nextUp ? `<h3>Next up</h3>${blockMd(sections.nextUp)}` : ''}
     ${sections.shipped ? `<details class="sub"><summary>What shipped since the last snapshot</summary><div>${blockMd(sections.shipped)}</div></details>` : ''}
-    ${sections.decisions ? `<details class="sub"><summary>Decisions made</summary><div>${blockMd(sections.decisions)}</div></details>` : ''}
+    ${sections.decisions ? `<details class="sub"><summary>Decisions made</summary><div>${blockMd(sections.decisions)}</div></details>` : ''}`;
+
+  const snapshotBlock = freshness.stale
+    ? `${renderDerivedState(feature, freshness)}
+    <details class="sub stale-snapshot"><summary>Stale snapshot from ${escapeHtml(freshness.snapshotAt || '?')} (superseded by newer writes)</summary><div>
+    ${sections.headline ? `<p class="headline">${inlineMd(sections.headline)}</p>` : ''}
+    ${snapshotSections}
+    </div></details>`
+    : `${sections.headline ? `<p class="headline">${inlineMd(sections.headline)}</p>` : ''}
+    ${snapshotSections}`;
+
+  return `${archivedBanner}
+    <div class="snapshot-meta">${snapshotMeta}</div>
+
+    ${goalBlock}
+
+    ${snapshotBlock}
 
     ${renderBrowseStub(feature, basePath)}
 

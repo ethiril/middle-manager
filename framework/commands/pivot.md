@@ -5,7 +5,9 @@ argument-hint: <feature-slug> <one-line reason>
 
 Pivot feature. `$ARGUMENTS` = `<slug> <reason>` (first token is slug, rest is reason).
 
-Pivot writes are listed in `framework/README.md` §5 (row "Direction is changing"). 3 mandatory writes (log + tombstones + digest) + 1 conditional (placeholder decisions). Interactive prompts keep the human in the loop on retire/replace.
+Pivot writes are listed in `framework/README.md` §5 (row "Direction is changing"). 2 mandatory writes (log + tombstones) + 1 conditional (placeholder decisions). Interactive prompts keep the human in the loop on retire/replace.
+
+**The `[pv]` log is the single authoritative record of the pivot.** No parallel digest retelling it, no full recap in the next snapshot or MISSION amendment — those reference the pivot filename with at most a one-line recap. (The retro found pivots retold 4–6×; every retelling is context tokens every later reader pays again.)
 
 ### 1. Scan for tombstone candidates
 
@@ -38,7 +40,7 @@ The "placeholder ADR now" path closes the gap where a tombstone lands hours befo
 
 ### 4. Pivot log
 
-Write a new file `features/<slug>/log/<UTC-ISO-timestamp>-<your-repo>-pivot-<slug>.dsl` (single DSL line):
+Write a new file `features/<slug>/log/<UTC-ISO-timestamp>Z-<your-repo>-pv-<slug>.dsl` (single DSL line; the `-pv-` token is the v4 canonical slug — `-pivot-` is lint-rejected):
 
 ```
 <your-repo> > all [pv] @<ISO>: One sentence — the new direction. | refs: <any new contract or decision files written in step 5> | supersedes: all-prior | <body — see below>
@@ -47,6 +49,18 @@ Write a new file `features/<slug>/log/<UTC-ISO-timestamp>-<your-repo>-pivot-<slu
 `supersedes:` may be `all-prior`, a comma-separated list of prior log filenames, or `@at:` timestamps to retire specific entries. The trailing body section is plain prose after the final `|` (100–250 words; lint caps at 200 — append `# allow-oversize: pivot body covers N retired items` at the end of the line if you need to exceed it).
 
 Body content: why pivoting, what's still valid, what to ignore from before, what changes for whom. For each tombstoned-with-no-replacement or deferred-replacement, add a "what's owed" bullet (use `~` or `;` inside the body since `|` is the field separator).
+
+### 4b. Notify consumers at decision time — never gated on deploy
+
+If the pivot changes anything a consumer repo observes (status codes, payloads, event shapes, endpoints), the consumer-facing notification fires **now**, as part of this pivot: either the `[pv]` itself carries `to: <consumers>` context in its body ("this changes X for you when deployed"), or write a separate `[q]`/`[fy]` to the affected repo in the same session.
+
+**Do not** hold the notification until the change is deployed — that's how a 402→403 gate change ships with the consumer still coding against 402. The *deploy* (or any other future step the pivot depends on) becomes an `owed.dsl` line instead:
+
+```
+<iso> <your-repo> owes: deploy <change> to <env>; confirm to <consumer> | trigger: <deploy/event> | refs: <pivot-log-filename>
+```
+
+Format: README §7 → obligation ledger. The decision travels immediately; only the fulfilment is deferred, and the ledger keeps it visible until done.
 
 ### 5. Tombstones + placeholders
 
@@ -82,10 +96,12 @@ supersedes: <the tombstoned decision's filename>
 
 Body 50–150 words. ≤ 3 bullets stating the new direction. `status: proposed` — team accepts/refines after the pivot lands.
 
-### 6. Fresh digest
+### 6. No digest — reference, don't retell
 
-`features/<slug>/digest/<UTC-ISO-timestamp>-<your-repo>.md` reflecting the post-pivot reality.
+Do **not** write a digest as part of the pivot. The `[pv]` body is the authoritative account; a same-content digest is pure duplication. Later artefacts that need to mention the pivot (your next session-end digest, the orchestrator's next snapshot, a MISSION amendment) reference the pivot log filename plus **at most one recap line**.
+
+If the pivot also produced substantial *code/state* change worth a checkpoint, that's your normal `/handoff` digest at session end — scoped to state, referencing the pivot file rather than restating it.
 
 ### 7. Wrap up
 
-2–3 lines: what you tombstoned, what placeholders you wrote (or what's owed), and the new direction's headline. Don't run `/refresh` — user does that when they want the dashboard re-synthesised.
+2–3 lines: what you tombstoned, what placeholders you wrote (or what's owed — check the `owed.dsl` lines from step 4b landed), and the new direction's headline. Don't run `/refresh` — user does that when they want the dashboard re-synthesised.

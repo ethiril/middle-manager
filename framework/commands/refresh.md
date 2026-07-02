@@ -13,9 +13,9 @@ Read `framework/orchestrator/brief.md`. For `/refresh` you write as `orchestrato
 
 ### 2. Read inputs (per the brief)
 
-**Format-protocol skip rule:** Check `shared_context_framework_version` in `<CWD>/.claude/settings.local.json` (as orchestrator your CWD is typically the shared-context root, so this is the repo-root settings file — **not** `~/.claude/settings.local.json`). If it equals **3** (current — declared at README §7's `FRAMEWORK_VERSION`), the format note below is a complete substitute and **you can skip re-reading §7 entirely.** If missing or lower, read §7 in full, then update the field to 3.
+**Format-protocol skip rule:** Check `shared_context_framework_version` in `<CWD>/.claude/settings.local.json` (as orchestrator your CWD is typically the shared-context root, so this is the repo-root settings file — **not** `~/.claude/settings.local.json`). If it equals **4** (current — declared at README §7's `FRAMEWORK_VERSION`), the format note below is a complete substitute and **you can skip re-reading §7 entirely.** If missing or lower, read §7 in full, then update the field to 4.
 
-**Format note (≈ README §7, v3):** Inputs span DSL (`log/*.dsl`, `repos/<repo>/*.positional`, `contracts/<api>/*.dsl`) and YAML (`MISSION.md`, `orchestrator/`, `digest/`, `decisions/`, legacy `.md` siblings of any of the above). Read both shapes; filter by the same fields. The v3 file indexes (`globals/<project>/repos/<repo>/files.dsl`, `features/<slug>/repos/<repo>/touched.dsl`) are agent working memory, **not** dashboard inputs — don't read them here.
+**Format note (≈ README §7, v4):** Inputs span DSL (`log/*.dsl`, `repos/<repo>/*.positional`, `contracts/<api>/*.dsl`, `owed.dsl`) and YAML (`MISSION.md`, `orchestrator/`, `digest/`, `decisions/`, legacy `.md` siblings of any of the above). Read both shapes; filter by the same fields. Open `owed.dsl` lines whose trigger involves the human belong in "Open for the human". The per-repo `touched.dsl` file index is agent working memory, **not** a dashboard input — don't read it here.
 
 1. `features/$ARGUMENTS/MISSION.md` (YAML).
 2. Previous snapshot — `features/$ARGUMENTS/orchestrator/` latest file (YAML).
@@ -61,7 +61,7 @@ If a pivot fundamentally changes Goal or Scope, also edit those sections — min
 
 ### 6. Write the snapshot
 
-`features/$ARGUMENTS/orchestrator/<UTC-ISO-timestamp>-orchestrator.md` (timestamp: `date -u +"%Y-%m-%dT%H-%M-%S"`). Frontmatter `trigger: manual`. Body per `framework/CONVENTIONS.md`, ≤ 500 words.
+`features/$ARGUMENTS/orchestrator/<UTC-ISO-timestamp>Z-orchestrator.md` (timestamp: `date -u +"%Y-%m-%dT%H-%M-%SZ"`). Frontmatter `trigger: manual`; `status:` may be `blocked-on-human` when the feature is parked on human action (CONVENTIONS). Body per `framework/CONVENTIONS.md`, ≤ 500 words.
 
 **"Open for the human"**: include inline `first_raised:` date if carried over from a prior snapshot (`<item> — first raised 2026-05-15`). Drop resolved items.
 

@@ -5,7 +5,7 @@
 // The whole point is to keep entry bodies OUT of context by default. This
 // index lists slugs, keywords, and one-line summaries — nothing more.
 
-import { extractSummary } from './markdown.mjs';
+import { extractSummary, firstSentence } from './markdown.mjs';
 import { activeEntries } from './globals.mjs';
 
 const CATEGORY_ORDER = ['architecture', 'conventions', 'glossary'];
@@ -63,8 +63,8 @@ function featureGoalOneLiner(feature) {
   const body = feature.mission?.body || '';
   const match = body.match(/^##\s+Goal\s*\n+([^\n]+)/m);
   if (!match) return '';
-  const sentence = match[1].split(/(?<=[.!?])\s+/)[0] || match[1];
-  return sentence.length > 160 ? sentence.slice(0, 157) + '…' : sentence;
+  // Paren-aware first sentence — never cuts mid-parenthesis or mid-word.
+  return firstSentence(match[1], 160);
 }
 
 function appendCategorySection(lines, category, entries) {

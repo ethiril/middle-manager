@@ -30,8 +30,19 @@ export function parseFrontmatter(text) {
 
   const fm = {};
   let currentKey = null;
+  let blockScalar = null; // { key, fold } while consuming a `>`/`|` block value
 
   for (const line of match[1].split('\n')) {
+    if (blockScalar) {
+      // Indented lines continue the block scalar; anything else ends it.
+      if (/^\s+\S/.test(line)) {
+        const joiner = blockScalar.fold ? ' ' : '\n';
+        const existing = fm[blockScalar.key];
+        fm[blockScalar.key] = existing ? existing + joiner + line.trim() : line.trim();
+        continue;
+      }
+      blockScalar = null;
+    }
     if (LIST_ITEM_PATTERN.test(line) && currentKey) {
       if (!Array.isArray(fm[currentKey])) fm[currentKey] = [];
       fm[currentKey].push(line.replace(LIST_ITEM_PATTERN, '').trim());
@@ -44,6 +55,14 @@ export function parseFrontmatter(text) {
     const rawValue = keyValueMatch[2].trim();
     currentKey = key;
 
+    // Block scalars (`summary: >` / `summary: |`, with optional chomping
+    // indicator). Folded (`>`) joins continuation lines with spaces; literal
+    // (`|`) keeps newlines.
+    if (/^[>|][+-]?$/.test(rawValue)) {
+      fm[key] = '';
+      blockScalar = { key, fold: rawValue[0] === '>' };
+      continue;
+    }
     if (rawValue === '') {
       fm[key] = [];
       continue;
@@ -127,6 +146,42 @@ export function extractSummary(item) {
     return sentence.slice(0, SUMMARY_MAX_LENGTH).trim();
   }
   return '';
+}
+
+// First sentence of a prose string, paren-aware: a `.`/`!`/`?` followed by
+// whitespace only ends the sentence when no parenthesis is open, so
+// "(e.g. foo)" never splits. If the sentence still exceeds `maxLength`,
+// truncate at the last word boundary outside parens and append an ellipsis —
+// never mid-parenthesis, never mid-word.
+export function firstSentence(text, maxLength = 200) {
+  const collapsed = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!collapsed) return '';
+
+  let depth = 0;
+  let sentence = collapsed;
+  for (let i = 0; i < collapsed.length; i++) {
+    const ch = collapsed[i];
+    if (ch === '(') depth++;
+    else if (ch === ')') depth = Math.max(0, depth - 1);
+    else if ('.!?'.includes(ch) && depth === 0 && (i + 1 === collapsed.length || collapsed[i + 1] === ' ')) {
+      // Don't split after common abbreviations.
+      if (/(?:\b(?:e\.g|i\.e|vs|etc|cf)\.)$/i.test(collapsed.slice(0, i + 1))) continue;
+      sentence = collapsed.slice(0, i + 1);
+      break;
+    }
+  }
+  if (sentence.length <= maxLength) return sentence;
+
+  // Truncate at the last space that sits outside any parenthesis.
+  depth = 0;
+  let cutAt = 0;
+  for (let i = 0; i < maxLength; i++) {
+    const ch = sentence[i];
+    if (ch === '(') depth++;
+    else if (ch === ')') depth = Math.max(0, depth - 1);
+    else if (ch === ' ' && depth === 0) cutAt = i;
+  }
+  return (cutAt ? sentence.slice(0, cutAt) : sentence.slice(0, maxLength)).trimEnd() + '…';
 }
 
 // Minimal inline markdown → HTML for bullets/paragraphs: bold, italic, inline

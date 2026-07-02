@@ -11,6 +11,13 @@ Close feature **$ARGUMENTS**.
 
 **Pre-check:** read the latest orchestrator snapshot (or `MISSION` + latest digest if no snapshot). Surface any unresolved "Open for the human" items or unmerged work to the user; ask whether to proceed before writing. Unmerged-work sweep should include open asks in `log/*.dsl` (kind `[q]` / `[bl]`) and legacy `log/*.md` (`kind: ask` / `kind: blocker`).
 
+**Hard gate for `done`:**
+
+- `features/<slug>/owed.dsl` has a line without a `done:` marker → **refuse `done`**. List the open lines and their owing repos. Options: the owing repo fulfils (or explicitly cancels — append `| done: <iso> refs: cancelled — <reason>`) each line first, or close as `paused` instead.
+- Any contract file under `contracts/` with `status: proposed` → **refuse `done`**. A proposed surface is an unfinished negotiation; it gets accepted, superseded, or `.skipped.md`-tombstoned before the feature can be done.
+
+`paused` is not gated — parking a feature with open obligations is legitimate; the ledger keeps them visible (dashboard pins open lines even for archived features).
+
 **Two writes, in order.**
 
 ### 1. Flip `MISSION.md` status
@@ -21,7 +28,7 @@ Do **not** rewrite the body. MISSION captures what you agreed to do; that doesn'
 
 ### 2. Closing digest
 
-Write `features/<slug>/digest/<UTC-ISO-timestamp>-<your-repo>.md`:
+Write `features/<slug>/digest/<UTC-ISO-timestamp>Z-<your-repo>.md`:
 
 ```yaml
 ---
@@ -42,7 +49,7 @@ Body must cover:
 - **Open threads** — anything tracked elsewhere from here.
 - For `paused`: **what would unblock resuming.**
 
-Timestamp via `date -u +"%Y-%m-%dT%H-%M-%S"` (filenames); ISO with colons in frontmatter `at:`.
+Timestamp via `date -u +"%Y-%m-%dT%H-%M-%SZ"` (filenames — trailing Z is canonical in v4); ISO with colons in frontmatter `at:`.
 
 The digest write triggers any installed orchestrator hook → fresh snapshot + dashboard. The feature moves to the dashboard's **Archived** section.
 

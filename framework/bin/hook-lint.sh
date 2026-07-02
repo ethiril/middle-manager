@@ -4,8 +4,9 @@
 # AGENTS.md identity roster.
 #
 # Reads the hook JSON payload from stdin; passes it through unchanged.
-# Errors in the lint are non-fatal in warn mode (default); in block mode
-# the Python exits 2 to block the write.
+# Default mode is block (exit 2 stops the write and the message reaches the
+# agent as a system reminder). Set SHARED_CONTEXT_LINT_MODE=warn to downgrade
+# to stderr-only warnings.
 
 set -euo pipefail
 

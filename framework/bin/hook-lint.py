@@ -6,9 +6,9 @@ Lints Write tool calls under features/<slug>/ for:
 2. Log-entry `from:` field membership in AGENTS.md.
 
 Modes (env var SHARED_CONTEXT_LINT_MODE):
-  warn   — emit a stderr warning, allow the write (default)
   block  — print to stderr and exit 2 so Claude Code blocks the tool call
-           and the message lands as a system reminder for the agent
+           and the message lands as a system reminder for the agent (default)
+  warn   — emit a stderr warning, allow the write
 
 Opt-out: include `# allow-oversize: <reason>` as the first non-blank body
 line (after any frontmatter) of the file being written.
@@ -47,6 +47,9 @@ def classify(path: Path, features_root: Path) -> str | None:
     except ValueError:
         return None
     parts = rel.parts
+    # features/<slug>/owed.dsl (rolling ledger at the feature root)
+    if len(parts) == 2 and parts[1] == "owed.dsl":
+        return "owed"
     # features/<slug>/<bucket>/...
     if len(parts) < 3:
         return None
@@ -222,8 +225,8 @@ CURSOR_REQUIRED_FIELDS = {
 
 def validate_cursor_frontmatter(frontmatter: str, repo_from_path: str | None) -> str | None:
     """Return an error message, or None if the cursor frontmatter is shaped
-    per spec. Tolerant of value form (e.g. `contracts_synced` as map or list)
-    — only checks that the keys are present and `repo:` matches the path."""
+    per spec: required keys present and `repo:` matching the path. Value-form
+    checks (contracts_synced map shape) live in validate_cursor_contracts_synced."""
     if not frontmatter.strip():
         return "cursor file has no frontmatter (expected `---` block with type/repo/at/...)."
     present_keys: set[str] = set()
@@ -255,6 +258,147 @@ def validate_cursor_frontmatter(frontmatter: str, repo_from_path: str | None) ->
     return None
 
 
+# --- v4 canonicalisation checks -------------------------------------------
+
+# Filename must open with a Z-suffixed UTC timestamp. Tombstones are exempt
+# (their stems derive from possibly-legacy originals).
+TIMESTAMPED_ARTIFACTS = {
+    "log", "log-dsl", "decision", "repo-status", "repo-status-positional",
+    "digest", "orchestrator",
+}
+Z_TIMESTAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}Z[.-]")
+
+
+def validate_z_timestamp(filename: str) -> str | None:
+    if filename.endswith(".superseded.md") or filename.endswith(".skipped.md"):
+        return None
+    if not Z_TIMESTAMP_RE.match(filename):
+        return (
+            "filename must start with a Z-suffixed UTC timestamp "
+            "(YYYY-MM-DDTHH-MM-SSZ, v4 canonical naming — README §6). "
+            'Generate with: date -u +"%Y-%m-%dT%H-%M-%SZ".'
+        )
+    return None
+
+
+# Kind-coded filename slugs use the kind code, and must match the inline tag.
+CANONICAL_SLUG_REJECTS = {"ack": "ak", "pivot": "pv"}
+KIND_FILENAME_TOKENS = {"ak", "pv"}
+
+
+def dsl_log_kind(line: str) -> str | None:
+    m = re.match(r"^(?:\[[^\]]+\]\s*)?\S+\s*>\s*[^\[]*\[([^\]]+)\]", line.strip())
+    return m.group(1).strip() if m else None
+
+
+def validate_log_dsl_grammar(content: str, filename: str) -> list[str]:
+    errors: list[str] = []
+    nonblank = [l for l in content.splitlines() if l.strip()]
+
+    if len(nonblank) != 1:
+        errors.append(
+            f"log .dsl file has {len(nonblank)} non-blank lines; the v4 grammar is exactly ONE "
+            "event line per file: `from > to [kind] @at: summary | refs: ... | body`. "
+            "Multi-line block forms (ev:/at:/fr:/to:) are retired."
+        )
+    line = nonblank[0] if nonblank else ""
+    kind = dsl_log_kind(line)
+    if line and kind is None:
+        errors.append(
+            "log .dsl line doesn't parse; grammar is `from > to [kind] @at: summary | refs: ... | body` "
+            "(README §7 → log entries)."
+        )
+
+    for bad, good in CANONICAL_SLUG_REJECTS.items():
+        if re.search(rf"-{bad}([-.])", filename):
+            errors.append(
+                f"filename uses '-{bad}'; the canonical slug token is '-{good}' "
+                "(v4 — filename token must match the inline [kind] tag)."
+            )
+    if kind in KIND_FILENAME_TOKENS and not re.search(rf"-{kind}([-.])", filename):
+        errors.append(
+            f"[{kind}] entry filename must carry the '-{kind}-' slug token "
+            f"(v4 canonical naming, e.g. `<iso>Z-<repo>-{kind}-<slug>.dsl`)."
+        )
+    return errors
+
+
+def validate_digest_frontmatter(frontmatter: str) -> list[str]:
+    errors: list[str] = []
+    keys = set()
+    for line in frontmatter.splitlines():
+        m = re.match(r"^([a-zA-Z_][\w]*)\s*:", line)
+        if m:
+            keys.add(m.group(1))
+    if "author" not in keys and "repo" not in keys:
+        errors.append("digest frontmatter must declare its writer: `author: <repo>` (legacy `repo:` accepted).")
+    if "summary" not in keys:
+        errors.append("digest frontmatter requires `summary:` (one sentence, ≤ 30 words).")
+    elif re.search(r"^summary\s*:\s*[>|]", frontmatter, flags=re.MULTILINE):
+        errors.append(
+            "digest `summary:` must be a single line — block scalars (`summary: >`) are rejected "
+            "(v4; they break single-line consumers of the index)."
+        )
+    return errors
+
+
+def validate_cursor_contracts_synced(frontmatter: str) -> str | None:
+    """`contracts_synced` must be a map: `{}` when empty, else indented
+    `api: filename` lines. Lists/`[]`/bare-empty are the v3 drift this kills."""
+    lines = frontmatter.splitlines()
+    for i, line in enumerate(lines):
+        m = re.match(r"^contracts_synced\s*:\s*(.*)$", line)
+        if not m:
+            continue
+        value = m.group(1).strip()
+        if value == "{}":
+            return None
+        if value.startswith("["):
+            return "cursor `contracts_synced` must be a map (api → contract filename), not a list; use `{}` when empty."
+        if value in ("null", "~"):
+            return "cursor `contracts_synced` must be a map; use `{}` when empty, not null."
+        if value:
+            return "cursor `contracts_synced` must be a map: `{}` or indented `api: filename` lines."
+        # Empty value → nested block follows; require map-shaped children.
+        j = i + 1
+        has_children = False
+        while j < len(lines) and (lines[j].startswith(" ") or lines[j].startswith("\t")):
+            child = lines[j].strip()
+            if child.startswith("- "):
+                return "cursor `contracts_synced` must be a map (`api: filename` lines), not a `- ` list."
+            if child and not re.match(r"^[^:\s][^:]*:\s*\S", child):
+                return "cursor `contracts_synced` entries must be `api: filename` map lines."
+            has_children = has_children or bool(child)
+            j += 1
+        if not has_children:
+            return "cursor `contracts_synced` is empty — write `{}` explicitly when nothing is synced."
+        return None
+    return None  # missing key reported by the required-keys check
+
+
+OWED_LINE_RE = re.compile(r"^\S+\s+\S+\s+owes:\s+\S")
+
+
+def validate_owed_ledger(content: str) -> list[str]:
+    errors: list[str] = []
+    for lineno, line in enumerate(content.splitlines(), start=1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if not OWED_LINE_RE.match(stripped):
+            errors.append(
+                f"owed.dsl line {lineno} doesn't parse; grammar is "
+                "`<iso> <repo> owes: <what> | trigger: <event-or-date> | refs: <file>` "
+                "(resolve by appending ` | done: <iso> refs: <file>`)."
+            )
+        elif "trigger:" not in stripped:
+            errors.append(
+                f"owed.dsl line {lineno} has no `trigger:` — every obligation names the event or date "
+                "that makes it due."
+            )
+    return errors
+
+
 # Pulls the `<repo>` segment from paths like
 #   features/<slug>/repos/<repo>/<iso>.positional
 #   features/<slug>/cursors/<repo>/current.md
@@ -278,9 +422,9 @@ def emit(msg: str, mode: str) -> int:
 
 
 def main() -> int:
-    mode = os.environ.get("SHARED_CONTEXT_LINT_MODE", "warn").lower()
+    mode = os.environ.get("SHARED_CONTEXT_LINT_MODE", "block").lower()
     if mode not in ("warn", "block"):
-        mode = "warn"
+        mode = "block"
 
     try:
         payload = json.load(sys.stdin)
@@ -308,11 +452,25 @@ def main() -> int:
     if artifact is None:
         return 0
 
-    budget = BUDGETS[artifact]
     exit_codes: list[int] = []
+    relpath = path.relative_to(shared_root) if shared_root in path.parents else path
+
+    # Rolling ledger — grammar check only, no budget/identity machinery.
+    if artifact == "owed":
+        for error in validate_owed_ledger(content):
+            exit_codes.append(emit(f"{relpath}: {error}", mode))
+        return max(exit_codes) if exit_codes else 0
+
+    budget = BUDGETS[artifact]
 
     # Per-format body extraction + opt-out + identity check.
-    schema_error: str | None = None
+    schema_errors: list[str] = []
+
+    if artifact in TIMESTAMPED_ARTIFACTS:
+        z_error = validate_z_timestamp(path.name)
+        if z_error:
+            schema_errors.append(z_error)
+
     if artifact == "log-dsl":
         # One event per file — use the single non-blank line.
         line = first_nonblank_line(content)
@@ -321,6 +479,7 @@ def main() -> int:
         from_field = dsl_log_line_from(line)
         identity_text = from_field or ""
         check_identity_in_agents_md = bool(from_field)
+        schema_errors.extend(validate_log_dsl_grammar(content, path.name))
     elif artifact == "repo-status-positional":
         line = content.strip().splitlines()[-1] if content.strip() else ""
         opt_out = "# allow-oversize:" in line
@@ -328,7 +487,9 @@ def main() -> int:
         identity_text = ""
         check_identity_in_agents_md = False
         repo_from_path = repo_segment_from_path(path, features_root, bucket="repos")
-        schema_error = validate_positional_consistency(line, repo_from_path)
+        positional_error = validate_positional_consistency(line, repo_from_path)
+        if positional_error:
+            schema_errors.append(positional_error)
     elif artifact == "cursor":
         frontmatter, body = strip_frontmatter(content)
         opt_out = first_nonblank_line(body).startswith("# allow-oversize:")
@@ -336,7 +497,12 @@ def main() -> int:
         identity_text = ""
         check_identity_in_agents_md = False
         repo_from_path = repo_segment_from_path(path, features_root, bucket="cursors")
-        schema_error = validate_cursor_frontmatter(frontmatter, repo_from_path)
+        cursor_error = validate_cursor_frontmatter(frontmatter, repo_from_path)
+        if cursor_error:
+            schema_errors.append(cursor_error)
+        contracts_error = validate_cursor_contracts_synced(frontmatter)
+        if contracts_error:
+            schema_errors.append(contracts_error)
     else:
         # YAML-frontmatter artefacts (legacy + denser-md + yaml-only).
         frontmatter, body = strip_frontmatter(content)
@@ -344,17 +510,17 @@ def main() -> int:
         words = len(body.split())
         identity_text = extract_from_field(frontmatter) or ""
         check_identity_in_agents_md = artifact == "log"
+        if artifact == "digest" and not path.name.endswith(".superseded.md"):
+            schema_errors.extend(validate_digest_frontmatter(frontmatter))
 
     if not opt_out and words > budget:
-        relpath = path.relative_to(shared_root) if shared_root in path.parents else path
         exit_codes.append(emit(
             f"{relpath} is {words} words; {artifact} budget per CONVENTIONS.md is {budget}. "
             "Trim the body, or add '# allow-oversize: <one-line reason>' to opt out (and explain why).",
             mode,
         ))
 
-    if schema_error:
-        relpath = path.relative_to(shared_root) if shared_root in path.parents else path
+    for schema_error in schema_errors:
         exit_codes.append(emit(f"{relpath}: {schema_error}", mode))
 
     # Identity-roster check (log entries — md+YAML and DSL alike).
