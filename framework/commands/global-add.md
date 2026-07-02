@@ -78,7 +78,7 @@ Regenerates `globals/<project>/_index.md` so the new entry shows up immediately.
 
 ### 6. Optional: log it on a feature
 
-If this entry was prompted by work on a specific feature, drop a one-line `[fy]` log entry on that feature pointing at the new global. Path: `features/<slug>/log/<UTC-ISO-timestamp>-<your-repo>-fy-globalref-<slug>.dsl`. Body: `Added globals/<project>/<category>/<slug>.md — <one-line why it matters here>`.
+If this entry was prompted by work on a specific feature, drop a one-line `[fy]` log entry on that feature pointing at the new global. Path: `features/<slug>/log/<UTC-ISO-timestamp>Z-<your-repo>-fy-globalref-<slug>.dsl`. Body: `Added globals/<project>/<category>/<slug>.md — <one-line why it matters here>`.
 
 Skip if the entry stands alone.
 

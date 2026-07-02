@@ -15,9 +15,9 @@ Resume on feature **$ARGUMENTS**. Light state-load → apply pivots → pull inb
 
 **Once-per-session (skip if loaded):** `framework/README.md`, `AGENTS.md` → identify yourself from CWD.
 
-**Format-protocol skip rule:** Check `shared_context_framework_version` in your repo's `<CWD>/.claude/settings.local.json` (**not** `~/.claude/settings.local.json`). If it equals **3** (current — declared at README §7's `FRAMEWORK_VERSION`), use the format note below and skip re-reading §7. If missing/lower, read §7 in full, then bump the field. If higher, your slash command is out of date — flag to user.
+**Format-protocol skip rule:** Check `shared_context_framework_version` in your repo's `<CWD>/.claude/settings.local.json` (**not** `~/.claude/settings.local.json`). If it equals **4** (current — declared at README §7's `FRAMEWORK_VERSION`), use the format note below and skip re-reading §7. If missing/lower, read §7 in full, then bump the field. If higher, your slash command is out of date — flag to user.
 
-**Format note (≈ README §7, v3):** Logs are per-event DSL files in `log/` (`<iso>-<repo>-<slug>.dsl`, one line: `from > to [kind] @at: summary | refs | body`). Repo statuses are `<iso>.positional`. Contracts are `<iso>-<repo>-v<X.Y.Z>.dsl`. Two rolling file indexes (v3): `globals/<project>/repos/<repo>/files.dsl` (`path | sha256:12 | @iso by repo: desc | keywords:…`) and `features/<slug>/repos/<repo>/touched.dsl` (`path | @iso: why-for-this-feature`); lookup/record protocol is README §2. Legacy `*.md`+YAML still parses.
+**Format note (≈ README §7, v4):** Logs are per-event DSL files in `log/` (`<iso>Z-<repo>-<slug>.dsl`, one line: `from > to [kind] @at: summary | refs | body`; ack slugs use `-ak-`, pivots `-pv-`). Repo statuses are `<iso>Z.positional`. Contracts are `<iso>Z-<repo>-v<X.Y.Z>.dsl`. Rolling files: `owed.dsl` at the feature root (`<iso> <repo> owes: … | trigger: … | refs: …`, resolve by appending ` | done: …`) and per-repo `touched.dsl` (`path | @iso: desc | keywords: …`); protocol is README §2. Legacy `*.md`+YAML and Z-less filenames still parse.
 
 ### 0. Inbox quick-gate (early exit if empty)
 
@@ -55,13 +55,19 @@ Read `log/*.dsl` (+ legacy `*.md`). An entry is in your inbox where **all** hold
 - `to` includes you OR is `all`.
 - Not retired by a later `[pv]`'s `supersedes:`.
 
-### 5. Auto-ack `[fy]`; drop `[ak]` silently
+### 4b. Open obligations (owed.dsl)
 
-For each `[fy]` (fyi), write one auto-ack **without asking** — `[fy]` is absorptive. Path: `log/<UTC-ISO>-<self>-ack-<short-slug>.dsl`. Grammar:
+Read `features/$ARGUMENTS/owed.dsl` if present. List every line without a `done:` marker in the step-6 report — **your own repo's lines in bold, first**. For each of your open lines whose trigger has now fired (the deploy happened, the date passed, the referenced merge landed), the owed write joins this session's work queue. Fulfilled → append ` | done: <iso> refs: <fulfilling-file>` to the line (edit in place, own lines only; README §7 → obligation ledger).
+
+### 5. Batch-ack `[fy]`s; drop `[ak]`s silently
+
+Write **one ack file for the whole session**, covering every `[fy]` in the inbox — never one file per fyi (the retro found 18 near-empty per-fyi ack files in a single feature). Path: `log/<UTC-ISO>Z-<self>-ak-inbox.dsl`. Grammar (README §7, v4):
 
 ```
-<self> > <inbound-from> [ak] @<iso>: Acknowledged: <2-5 word recap>. | refs: <inbound-filename-or-@at> | <empty, or 1-sentence follow-up note>
+<self> > all [ak] @<iso>: absorbed <N> fyis | refs: <file1>,<file2>,...
 ```
+
+`refs:` lists every absorbed `[fy]` filename. No body. Skip the file entirely when the inbox has zero `[fy]`s. If a single fyi genuinely needs a substantive follow-up note, that's not an ack — answer it in step 8 instead.
 
 For each `[ak]` of one of your prior events: **don't write anything.** Observe; cursor advances in step 9.
 
@@ -95,7 +101,7 @@ For every remaining entry (`[q]`, `[bl]`, `[cc]`, `[ch]`, `[tk]`), render a comp
 
 ### 8. Write substantive responses
 
-One file per response at `log/<UTC-ISO>-<self>-<short-slug>.dsl`:
+One file per response at `log/<UTC-ISO>Z-<self>-<short-slug>.dsl`:
 
 - **Answer** → `[a]`. `<self> > <inbound-from> [a] @<iso>: <one-sentence summary> | refs: <inbound> | <body 50–200 words>`.
 - **Change** → make the code change first, then `[ch]`. New contract version → `[cc]` + write `contracts/<api>/<iso>-<self>-v<version>.dsl`.
@@ -119,6 +125,6 @@ Body: one short line.
 
 ### 10. Wrap up
 
-One sentence: auto-acks (count), substantive responses (count + slugs), whether `repos/<self>/` needs refreshing, whether to `/handoff` now or keep working.
+One sentence: auto-acks (count), substantive responses (count + slugs), open obligations (count, own-repo bold), whether `repos/<self>/` needs refreshing, whether to `/handoff` now or keep working.
 
 **Budget ≤ 5k tokens.** If inbox is bigger or state-load is stale, `/catch-up` fits better.

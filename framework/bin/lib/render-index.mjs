@@ -4,7 +4,11 @@
 // segregated so the default read skips them.
 
 import { extractSummary, extractSection, extractBullets } from './markdown.mjs';
-import { rowFor } from './feature.mjs';
+import {
+  rowFor, authorOf, snapshotFreshness, deriveCurrentState,
+  idleInfo, staleBriefs, isHumanBlocker, stripHumanBlockerPrefix,
+  openObligations,
+} from './feature.mjs';
 
 const CLOSED_TICKET_STATUSES = new Set(['done', 'cancelled']);
 const SUPERSEDED = 'superseded';
@@ -25,6 +29,8 @@ export function renderIndex(feature) {
   lines.push('');
 
   appendMissionSection(lines, feature);
+  appendLifecycleFlagsSection(lines, feature);
+  appendObligationsSection(lines, feature);
   appendLatestCheckpointSection(lines, feature);
   appendDecisionsSections(lines, feature);
   appendContractsSections(lines, feature);
@@ -48,8 +54,102 @@ function appendMissionSection(lines, feature) {
   lines.push('');
 }
 
+// Mechanical lifecycle flags: idle-while-active, blocked-on-human, and repos
+// resuming from a pre-pivot brief. Omitted entirely when nothing applies.
+function appendLifecycleFlagsSection(lines, feature) {
+  const flags = [];
+
+  const idle = idleInfo(feature);
+  if (idle) {
+    flags.push(`**Idle while \`active\`** — no content write for ${idle.idleDays} days (last ${idle.lastWrite}). Close or pause? \`/close-project ${feature.slug}\``);
+  }
+  if (feature.orchestrator?.fm?.status === 'blocked-on-human') {
+    flags.push(`**Blocked on human** since ${feature.orchestrator.fm.at || '?'} — see \`orchestrator/${feature.orchestrator.filename}\``);
+  }
+  for (const [repo, status] of Object.entries(feature.repoStatuses || {})) {
+    const blockedOn = Array.isArray(status?.fm?.blocked_on) ? status.fm.blocked_on : [];
+    for (const blocker of blockedOn) {
+      if (isHumanBlocker(blocker)) {
+        flags.push(`**${repo} needs a human**: ${stripHumanBlockerPrefix(blocker)}`);
+      }
+    }
+  }
+  for (const brief of staleBriefs(feature)) {
+    flags.push(`**${brief.repo} has a pre-pivot brief** — \`cursors/${brief.repo}/current.md\` predates \`log/${brief.newestPivot}\`; re-read the pivot before resuming`);
+  }
+
+  if (!flags.length) return;
+  lines.push('## Lifecycle flags');
+  for (const flag of flags) lines.push(`- ${flag}`);
+  lines.push('');
+}
+
+// Open obligations from owed.dsl. Own-repo filtering happens at read time
+// (agents bold their own lines per /resume); the index lists all open lines.
+function appendObligationsSection(lines, feature) {
+  const open = openObligations(feature);
+  if (!open.length) return;
+
+  lines.push('## Open obligations (owed.dsl — promised writes not yet fulfilled)');
+  for (const obligation of open) {
+    const trigger = obligation.trigger ? ` · trigger: ${obligation.trigger}` : '';
+    const refs = obligation.refs.length ? ` · refs: ${obligation.refs.map(r => `\`${r}\``).join(', ')}` : '';
+    lines.push(`- **${obligation.repo}** owes: ${obligation.what}${trigger} · since ${obligation.at}${refs}`);
+  }
+  lines.push('');
+}
+
+// When the snapshot has been overtaken by newer writes, the entry point is
+// DERIVED from files agents actually keep fresh (digests, positionals, open
+// questions). The stale snapshot is still listed, but below a banner — it must
+// never masquerade as current state.
+function appendDerivedStateSection(lines, feature, freshness) {
+  const { digests, positionals, openQuestions } = deriveCurrentState(feature);
+  const staleSince = freshness.snapshotAt || '?';
+
+  lines.push('## Current state — read this first (derived; snapshot is stale)');
+  lines.push('');
+  lines.push(`> **Snapshot stale since ${staleSince}** — newer writes exist (latest ${freshness.latestWrite}). Run \`/refresh ${feature.slug}\` to re-synthesise. Until then, the derived state below is the trustworthy entry point.`);
+  lines.push('');
+
+  if (positionals.length) {
+    lines.push('**Latest repo positions:**');
+    for (const status of positionals) {
+      const summary = extractSummary(status) || status.fm?.current_goal || '';
+      lines.push(`- **${status.repo}** · ${status.fm?.at || '?'}${summary ? ` — ${summary}` : ''}`);
+      const blockedOn = Array.isArray(status.fm?.blocked_on) ? status.fm.blocked_on.filter(Boolean) : [];
+      for (const blocker of blockedOn) lines.push(`  - blocked on: ${blocker}`);
+    }
+    lines.push('');
+  }
+
+  if (digests.length) {
+    lines.push('**Latest digest per repo:**');
+    for (const digest of digests) {
+      const summary = extractSummary(digest);
+      lines.push(`- **${digest.repo}**: \`digest/${digest.filename}\` · ${digest.fm?.at || digest.ts || '?'}${summary ? ` — ${summary}` : ''}`);
+    }
+    lines.push('');
+  }
+
+  if (openQuestions.length) {
+    lines.push('**Open questions (no answer on file):**');
+    for (const question of openQuestions) {
+      const recipients = Array.isArray(question.fm.to) ? question.fm.to.join(',') : (question.fm.to || '?');
+      lines.push(`- \`log/${question.filename}\` · ${question.fm.from || '?'} → ${recipients} — ${extractSummary(question) || question.fm.summary || ''}`);
+    }
+    lines.push('');
+  }
+}
+
 function appendLatestCheckpointSection(lines, feature) {
-  lines.push('## Latest checkpoint — read this first');
+  const freshness = snapshotFreshness(feature);
+  if (feature.orchestrator && freshness.stale) {
+    appendDerivedStateSection(lines, feature, freshness);
+    lines.push('## Stale snapshot (superseded by newer writes — see derived state above)');
+  } else {
+    lines.push('## Latest checkpoint — read this first');
+  }
   if (feature.orchestrator) {
     const { fm, body, filename } = feature.orchestrator;
     const summary = extractSummary({ fm, body });
@@ -57,6 +157,14 @@ function appendLatestCheckpointSection(lines, feature) {
     const at = fm.at || '?';
     lines.push(`- \`orchestrator/${filename}\` · ${at} · ${status}`);
     if (summary) lines.push(`  - ${summary}`);
+
+    // A stale snapshot gets its reference line only — inlining its sections
+    // is exactly how a month-old "awaiting join" headline keeps misleading
+    // every reader. The derived state above carries the fast path instead.
+    if (freshness.stale) {
+      lines.push('');
+      return;
+    }
 
     // Inline the most actionable snapshot sections so /catch-up doesn't need
     // to open the snapshot file on the fast path. Keep tight — full snapshot
@@ -252,7 +360,7 @@ function appendRecentDigestsSection(lines, feature) {
   for (const digest of digests) {
     const summary = extractSummary(digest);
     const at = digest.fm.at || digest.ts || '?';
-    lines.push(`- \`digest/${digest.filename}\` · ${at} · ${digest.fm.author || '?'}`);
+    lines.push(`- \`digest/${digest.filename}\` · ${at} · ${authorOf(digest)}`);
     if (summary) lines.push(`  - ${summary}`);
   }
   lines.push('');

@@ -104,7 +104,7 @@ Hard invariant: never leave a mutated line in the tree. If a mutation+test seque
 
 ### 6. Optional log entry
 
-If you tightened anything substantive (not just "ran the audit, all clean"), write one `[ch]` log entry to `features/$ARGUMENTS/log/<UTC-ISO-timestamp>-<your-repo>-tightened.dsl`. One short body: what categories of change you applied (e.g. "removed two unused params, filled a coverage gap in TokenRotator, verified mutation kills"). Skip if nothing changed.
+If you tightened anything substantive (not just "ran the audit, all clean"), write one `[ch]` log entry to `features/$ARGUMENTS/log/<UTC-ISO-timestamp>Z-<your-repo>-ch-tightened.dsl`. One short body: what categories of change you applied (e.g. "removed two unused params, filled a coverage gap in TokenRotator, verified mutation kills"). Skip if nothing changed.
 
 ### 7. Confirm
 

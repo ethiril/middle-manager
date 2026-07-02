@@ -20,21 +20,61 @@ import {
   parseDslLogEntry,
   parseDslContract,
   parsePositionalRepoStatus,
+  parseOwedFile,
 } from './parsers.mjs';
 
 const MS_PER_DAY = 86_400_000;
 const TOMBSTONE_VARIANTS = { SKIPPED: 'skipped' };
-const STATUSES = { SUPERSEDED: 'superseded', SKIPPED: 'skipped', DONE: 'done', PAUSED: 'paused' };
+const STATUSES = {
+  SUPERSEDED: 'superseded',
+  SKIPPED: 'skipped',
+  DONE: 'done',
+  PAUSED: 'paused',
+  BLOCKED_ON_HUMAN: 'blocked-on-human',
+};
+
+// An `active` feature with no content write for this long gets a
+// "close or pause?" lifecycle flag. Distinct from the dashboard's archive
+// threshold: idle is about a status nobody maintains, not about tab sorting.
+const IDLE_DAYS = Number(process.env.SHARED_CONTEXT_IDLE_DAYS || 14);
+
+// `blocked_on` entries prefixed `human:` mark blockers only the human can
+// clear (deploys, approvals, credentials). They get top billing on the
+// dashboard and never silently age out.
+const HUMAN_BLOCKER_PREFIX = /^human:\s*/i;
 
 // ISO timestamp embedded in canonical filenames like
 // `2026-01-10T09-00-00-headline.md`. The colons are encoded as dashes for
 // filesystem-safety; we reverse that here so downstream sorting compares
-// real ISO strings.
+// real ISO strings. In-the-wild variants are accepted too: an optional `Z`
+// suffix and colon-form times (some agents wrote raw ISO into filenames).
+const FILENAME_TIMESTAMP_PATTERN = /^(\d{4}-\d{2}-\d{2})T(\d{2})[-:](\d{2})[-:](\d{2})Z?/;
+
 export function timestampFromFilename(filename) {
   if (!filename) return null;
-  const match = filename.match(/^(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2})/);
+  const match = filename.match(FILENAME_TIMESTAMP_PATTERN);
   if (!match) return null;
-  return match[1].replace(/T(\d{2})-(\d{2})-(\d{2})/, 'T$1:$2:$3') + 'Z';
+  return `${match[1]}T${match[2]}:${match[3]}:${match[4]}Z`;
+}
+
+// The `<repo>` segment of a canonical `<iso>[-Z]-<repo>[-<slug>].md` filename.
+// Repo identities contain dashes, so this returns everything between the
+// timestamp and the extension; callers with a known repo list (digest files
+// are `<iso>-<repo>.md`) get an exact value, others a best-effort one.
+export function repoFromFilename(filename) {
+  if (!filename) return null;
+  const rest = String(filename)
+    .replace(FILENAME_TIMESTAMP_PATTERN, '')
+    .replace(/^-/, '')
+    .replace(/\.(md|dsl|positional)$/, '');
+  return rest || null;
+}
+
+// Author of an artefact: explicit frontmatter wins (`author:`, then the
+// `repo:` some agents wrote instead), falling back to the filename's repo
+// segment so a missing field never renders as `?`.
+export function authorOf(item) {
+  return item?.fm?.author || item?.fm?.repo || repoFromFilename(item?.filename) || '?';
 }
 
 export function pickLatestTimestamp(candidateValues) {
@@ -60,6 +100,37 @@ export function relativeTime(isoTimestamp) {
   return `${daysAgo} day${daysAgo === 1 ? '' : 's'} ago`;
 }
 
+// Normalise a supersede-tombstone's frontmatter. Wild data uses several key
+// spellings (`original` vs `supersedes`, `superseded_by` vs
+// `superseded_by_log`, `at` vs `superseded_at`) — accept all of them.
+function tombstoneFrom(fm, filename) {
+  return {
+    original: fm.original || fm.supersedes || filename.replace(/\.superseded\.md$/, '.md'),
+    superseded_by: fm.superseded_by || fm.superseded_by_log || null,
+    at: fm.at || fm.superseded_at || null,
+  };
+}
+
+// Find the item a tombstone retires. Exact filename first; if the tombstone
+// names an `.md` stem but the original is a compact-format file (or vice
+// versa), match on the stem across artefact extensions.
+function findTombstoneTarget(items, originalFilename) {
+  const exact = items.find(item => item.filename === originalFilename);
+  if (exact) return exact;
+  const stem = originalFilename.replace(/\.(md|dsl|positional)$/, '');
+  return items.find(item => item.filename.replace(/\.(md|dsl|positional)$/, '') === stem) || null;
+}
+
+function applyTombstones(items, supersedeTombstones) {
+  for (const tombstone of supersedeTombstones) {
+    const target = findTombstoneTarget(items, tombstone.original);
+    if (!target) continue;
+    target.fm.status = STATUSES.SUPERSEDED;
+    if (tombstone.superseded_by) target.fm.superseded_by = tombstone.superseded_by;
+    if (tombstone.at) target.fm.superseded_at = tombstone.at;
+  }
+}
+
 // Reads every markdown file in a folder, applies tombstone semantics
 // (`.superseded.md` retires its sibling; `.skipped.md` is a standalone
 // "discussed but not published" marker), and returns items newest-first.
@@ -83,21 +154,14 @@ async function loadFolderItems(folderPath) {
 
     const isSupersedeTombstone = fm.type === 'tombstone' || /\.superseded\.md$/.test(filename);
     if (isSupersedeTombstone) {
-      const originalFilename = fm.original || filename.replace(/\.superseded\.md$/, '.md');
-      supersedeTombstones.push({ original: originalFilename, superseded_by: fm.superseded_by, at: fm.at });
+      supersedeTombstones.push(tombstoneFrom(fm, filename));
       continue;
     }
 
     items.push({ filename, fm, body, ts: timestampFromFilename(filename) });
   }
 
-  for (const tombstone of supersedeTombstones) {
-    const target = items.find(item => item.filename === tombstone.original);
-    if (!target) continue;
-    target.fm.status = STATUSES.SUPERSEDED;
-    if (tombstone.superseded_by) target.fm.superseded_by = tombstone.superseded_by;
-    if (tombstone.at) target.fm.superseded_at = tombstone.at;
-  }
+  applyTombstones(items, supersedeTombstones);
 
   return items.sort((a, b) => b.filename.localeCompare(a.filename));
 }
@@ -180,21 +244,14 @@ async function loadFlatMultiFormatFolder(folderPath, options) {
 
     const isSupersedeTombstone = fm.type === 'tombstone' || /\.superseded\.md$/.test(filename);
     if (isSupersedeTombstone) {
-      const originalFilename = fm.original || filename.replace(/\.superseded\.md$/, '.md');
-      supersedeTombstones.push({ original: originalFilename, superseded_by: fm.superseded_by, at: fm.at });
+      supersedeTombstones.push(tombstoneFrom(fm, filename));
       continue;
     }
 
     items.push({ filename, fm, body, ts: timestampFromFilename(filename) });
   }
 
-  for (const tombstone of supersedeTombstones) {
-    const target = items.find(item => item.filename === tombstone.original);
-    if (!target) continue;
-    target.fm.status = STATUSES.SUPERSEDED;
-    if (tombstone.superseded_by) target.fm.superseded_by = tombstone.superseded_by;
-    if (tombstone.at) target.fm.superseded_at = tombstone.at;
-  }
+  applyTombstones(items, supersedeTombstones);
 
   return items.sort((a, b) => b.filename.localeCompare(a.filename));
 }
@@ -308,6 +365,10 @@ export async function loadFeature(featuresDir, slug) {
 
   const browse = await loadBrowseTree(featurePath);
 
+  // Obligation ledger — rolling owed.dsl at the feature root. Open lines
+  // (no `done:`) are promised writes that must not be silently dropped.
+  const owed = parseOwedFile(await readFileIfExists(join(featurePath, 'owed.dsl')));
+
   return {
     slug,
     dir: featurePath,
@@ -319,7 +380,13 @@ export async function loadFeature(featuresDir, slug) {
     counts,
     lastActivity,
     browse,
+    owed,
   };
+}
+
+// Open obligations: owed.dsl lines with no `done:` marker.
+export function openObligations(feature) {
+  return (feature.owed || []).filter(entry => !entry.done);
 }
 
 export function statusOf(feature) {
@@ -346,6 +413,145 @@ export function staleReason(feature, staleDays) {
   return `${relativeTime(feature.lastActivity)} — past ${staleDays}-day threshold`;
 }
 
+// --- Snapshot freshness gate ---------------------------------------------
+//
+// The orchestrator snapshot is only a trustworthy "read this first" while
+// nothing newer has been written. /refresh is human-triggered and in practice
+// rarely run, so the entry point must DERIVE current state mechanically when
+// the snapshot has been overtaken by newer writes in log/, digest/ or repos/.
+
+// Newest content write across log/, digest/ and repos/ (all files, not just
+// the latest per repo). Generated files and orchestrator snapshots excluded.
+export function latestContentWrite(feature) {
+  const candidates = [];
+  for (const entry of feature.browse?.log || []) candidates.push(entry.ts || entry.fm?.at);
+  for (const digest of feature.browse?.digest || []) candidates.push(digest.fm?.at || digest.ts);
+  for (const statuses of Object.values(feature.browse?.repos || {})) {
+    for (const status of statuses) candidates.push(status.fm?.at || status.ts);
+  }
+  return pickLatestTimestamp(candidates);
+}
+
+// `stale: true` when the newest snapshot predates the newest content write.
+// No snapshot at all is not "stale" — that's the bootstrap-missing case the
+// renderers already handle separately.
+export function snapshotFreshness(feature) {
+  const snapshotAt = feature.orchestrator?.fm?.at
+    || timestampFromFilename(feature.orchestrator?.filename);
+  if (!snapshotAt) return { stale: false, snapshotAt: null, latestWrite: null };
+  const latestWrite = latestContentWrite(feature);
+  const stale = Boolean(latestWrite && String(latestWrite) > String(snapshotAt));
+  return { stale, snapshotAt, latestWrite };
+}
+
+const QUESTION_KINDS = new Set(['question', 'q', 'ask']);
+const ANSWER_KINDS = new Set(['answer', 'a']);
+
+function refStem(ref) {
+  return String(ref).split('/').pop().replace(/\.(md|dsl)$/, '');
+}
+
+// Open questions: `[q]` log entries with no later `[a]` whose refs point back
+// at the question file. Ref matching is by filename stem so `log/<file>` and
+// bare-filename refs both count.
+export function openQuestions(feature) {
+  const logItems = feature.browse?.log || [];
+  const answeredStems = new Set();
+  for (const entry of logItems) {
+    if (!ANSWER_KINDS.has(entry.fm?.kind)) continue;
+    for (const ref of entry.fm?.refs || []) answeredStems.add(refStem(ref));
+  }
+  return logItems
+    .filter(entry => QUESTION_KINDS.has(entry.fm?.kind))
+    .filter(entry => entry.fm?.status !== STATUSES.SUPERSEDED)
+    .filter(entry => !answeredStems.has(refStem(entry.filename)));
+}
+
+// Mechanical stand-in for a fresh snapshot: latest digest headline per repo,
+// latest positional per repo, and open questions. Everything here is derived
+// from files agents write as a side-effect of working, so it can't go stale
+// the way the human-triggered snapshot does.
+export function deriveCurrentState(feature) {
+  const digestByRepo = new Map();
+  for (const digest of feature.browse?.digest || []) {
+    if (digest.fm?.status === STATUSES.SUPERSEDED) continue;
+    const repo = authorOf(digest);
+    if (!digestByRepo.has(repo)) digestByRepo.set(repo, digest); // newest first
+  }
+
+  const positionals = Object.entries(feature.repoStatuses || {})
+    .map(([repo, status]) => ({ repo, ...status }))
+    .sort((a, b) => a.repo.localeCompare(b.repo));
+
+  return {
+    digests: [...digestByRepo.entries()]
+      .map(([repo, digest]) => ({ repo, ...digest }))
+      .sort((a, b) => a.repo.localeCompare(b.repo)),
+    positionals,
+    openQuestions: openQuestions(feature),
+  };
+}
+
+// --- Lifecycle automation -------------------------------------------------
+//
+// /close-project is never run in practice, so lifecycle state must be
+// derived. These are pure functions over already-loaded feature state.
+
+// A feature that says `active` but has had no content write for IDLE_DAYS.
+// Returns null when the flag doesn't apply (non-active status, or recent
+// activity).
+export function idleInfo(feature) {
+  const missionStatus = feature.mission?.fm?.status;
+  if (missionStatus && missionStatus !== 'active') return null;
+  const snapshotStatus = feature.orchestrator?.fm?.status;
+  if ([STATUSES.DONE, STATUSES.PAUSED, STATUSES.BLOCKED_ON_HUMAN].includes(snapshotStatus)) return null;
+
+  const lastWrite = latestContentWrite(feature);
+  if (!lastWrite) return null;
+  const epochMs = new Date(lastWrite).getTime();
+  if (Number.isNaN(epochMs)) return null;
+  const idleDays = Math.floor((Date.now() - epochMs) / MS_PER_DAY);
+  if (idleDays < IDLE_DAYS) return null;
+  return { idleDays, lastWrite };
+}
+
+export function isHumanBlocker(blocker) {
+  return HUMAN_BLOCKER_PREFIX.test(String(blocker || ''));
+}
+
+export function stripHumanBlockerPrefix(blocker) {
+  return String(blocker || '').replace(HUMAN_BLOCKER_PREFIX, '').trim();
+}
+
+// Repos working from a pre-pivot brief: their cursor's `last_pivot_read`
+// (or, failing that, the cursor write itself) predates the newest `[pv]` log
+// entry. The retro's reverse-trial case: flutter's cursor frozen before the
+// pivot, agent resuming into a retired plan.
+export function staleBriefs(feature) {
+  const pivots = (feature.browse?.log || []).filter(entry => entry.fm?.kind === 'pivot');
+  if (!pivots.length) return [];
+  const newestPivot = pivots[0]; // browse.log is newest-first
+  const newestPivotTs = newestPivot.ts || newestPivot.fm?.at;
+  if (!newestPivotTs) return [];
+
+  const flagged = [];
+  for (const [repo, cursors] of Object.entries(feature.browse?.cursors || {})) {
+    const cursor = cursors[0];
+    if (!cursor) continue;
+    const lastPivotRead = cursor.fm?.last_pivot_read;
+    // `last_pivot_read` holds a pivot filename; fall back to the cursor's own
+    // write time when the field is null/absent (a cursor written after the
+    // pivot implies the pivot was in that session's inbox).
+    const readMark = (lastPivotRead && lastPivotRead !== 'null')
+      ? timestampFromFilename(String(lastPivotRead)) || String(lastPivotRead)
+      : (cursor.fm?.at || cursor.ts || '');
+    if (String(readMark) < String(newestPivotTs)) {
+      flagged.push({ repo, cursorAt: cursor.fm?.at || cursor.ts, newestPivot: newestPivot.filename, newestPivotTs });
+    }
+  }
+  return flagged;
+}
+
 // Aggregates "Open for the human" bullets across ACTIVE features. Stale or
 // archived features don't surface here — they're not currently in play.
 // Two sources, listed in this order on the dashboard:
@@ -357,7 +563,47 @@ export function staleReason(feature, staleDays) {
 export function attentionItems(features, staleDays) {
   const items = [];
   for (const feature of features) {
-    if (isStale(feature, staleDays)) continue;
+    const archived = isStale(feature, staleDays);
+
+    // Lifecycle flags surface regardless of tab placement — a feature that
+    // aged into the archive while claiming `active`, or one parked on a
+    // human, is exactly what must not disappear from view.
+    const idle = idleInfo(feature);
+    if (idle) {
+      items.push({
+        slug: feature.slug,
+        text: `STALE: \`active\` but idle ${idle.idleDays} days (last write ${idle.lastWrite}) — close or pause? \`/close-project ${feature.slug}\``,
+      });
+    }
+    if (feature.orchestrator?.fm?.status === STATUSES.BLOCKED_ON_HUMAN) {
+      items.push({
+        slug: feature.slug,
+        text: `blocked-on-human since ${feature.orchestrator.fm.at || '?'} — see snapshot \`${feature.orchestrator.filename}\``,
+      });
+    }
+    for (const [repo, status] of Object.entries(feature.repoStatuses || {})) {
+      const blockedOn = Array.isArray(status?.fm?.blocked_on) ? status.fm.blocked_on : [];
+      for (const blocker of blockedOn) {
+        if (!isHumanBlocker(blocker)) continue;
+        items.push({
+          slug: feature.slug,
+          text: `STALE: **${repo}** needs a HUMAN: ${stripHumanBlockerPrefix(blocker)}`,
+        });
+      }
+    }
+
+    // Open obligations from owed.dsl — promised writes that haven't happened.
+    // Pinned regardless of archive state; dropping these silently is the
+    // failure mode the ledger exists to prevent.
+    for (const obligation of openObligations(feature)) {
+      const trigger = obligation.trigger ? ` (trigger: ${obligation.trigger})` : '';
+      items.push({
+        slug: feature.slug,
+        text: `**${obligation.repo}** owes: ${obligation.what}${trigger} — since ${obligation.at}`,
+      });
+    }
+
+    if (archived) continue;
 
     // Source 1: orchestrator snapshot.
     const orchestratorBody = feature.orchestrator?.body;
@@ -373,6 +619,7 @@ export function attentionItems(features, staleDays) {
 
     // Source 2: per-repo positional blocked_on. Each non-empty entry becomes
     // its own attention item, prefixed with the blocking repo's name.
+    // (`human:` blockers already surfaced above.)
     for (const [repo, status] of Object.entries(feature.repoStatuses || {})) {
       const blockedOn = status?.fm?.blocked_on;
       if (!Array.isArray(blockedOn)) continue;
@@ -380,11 +627,20 @@ export function attentionItems(features, staleDays) {
         const trimmed = (blocker || '').trim();
         if (!trimmed) continue;
         if (trimmed.toLowerCase().startsWith('nothing')) continue;
+        if (isHumanBlocker(trimmed)) continue;
         items.push({
           slug: feature.slug,
           text: `**${repo}** blocked on: ${trimmed}`,
         });
       }
+    }
+
+    // Source 3: repos resuming from a pre-pivot brief.
+    for (const brief of staleBriefs(feature)) {
+      items.push({
+        slug: feature.slug,
+        text: `**${brief.repo}** is working from a pre-pivot brief — cursor predates \`${brief.newestPivot}\` (${brief.newestPivotTs})`,
+      });
     }
   }
   return items;
@@ -413,7 +669,7 @@ export function rowFor(folder, item) {
       return { time, primary: item.fm.title || fallbackTitle, secondary: item.fm.status || '' };
     }
     case 'digest':
-      return { time, primary: 'digest', secondary: item.fm.author || '?' };
+      return { time, primary: 'digest', secondary: authorOf(item) };
     case 'orchestrator':
       return { time, primary: item.fm.status || 'snapshot', secondary: item.fm.trigger || 'manual' };
     case 'overview':

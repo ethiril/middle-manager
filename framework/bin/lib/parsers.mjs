@@ -184,6 +184,55 @@ function parseInlineJsonOrEmpty(value) {
   }
 }
 
+// Parse one obligation-ledger line from `features/<slug>/owed.dsl`:
+//   <iso> <repo> owes: <what> | trigger: <event-or-date> | refs: r1,r2
+// Resolved lines carry an appended ` | done: <iso> refs: <fulfilling-file>`.
+// Returns null for blank/comment/unparseable lines (the lint hook rejects
+// malformed writes; the renderer just skips them).
+export function parseOwedLine(line) {
+  const trimmed = line.trim();
+  if (!trimmed || trimmed.startsWith('#')) return null;
+
+  const headerMatch = trimmed.match(/^(\S+)\s+(\S+)\s+owes:\s*(.*)$/);
+  if (!headerMatch) return null;
+
+  const entry = {
+    at: headerMatch[1],
+    repo: headerMatch[2],
+    what: '',
+    trigger: null,
+    refs: [],
+    done: null,
+  };
+
+  const segments = headerMatch[3].split(/\s*\|\s*/);
+  entry.what = (segments.shift() || '').trim();
+
+  for (const seg of segments) {
+    const segTrim = seg.trim();
+    const triggerMatch = segTrim.match(/^trigger:\s*(.+)$/i);
+    const refsMatch = segTrim.match(/^refs:\s*(.+)$/i);
+    const doneMatch = segTrim.match(/^done:\s*(\S+)(?:\s+refs:\s*(.+))?$/i);
+    if (doneMatch) {
+      entry.done = {
+        at: doneMatch[1],
+        refs: doneMatch[2] ? doneMatch[2].split(',').map(s => s.trim()).filter(Boolean) : [],
+      };
+    } else if (triggerMatch) {
+      entry.trigger = triggerMatch[1].trim();
+    } else if (refsMatch) {
+      entry.refs = refsMatch[1].split(',').map(s => s.trim()).filter(Boolean);
+    }
+  }
+  return entry;
+}
+
+// Parse the whole rolling owed.dsl file (one obligation per line).
+export function parseOwedFile(text) {
+  if (!text) return [];
+  return text.split('\n').map(parseOwedLine).filter(Boolean);
+}
+
 // Parse a per-event DSL log file. The whole file is a single event line
 // (ignoring blank lines). Returns `{fm, body}` shaped like the YAML parser, or
 // `{fm: null, body: text}` if the line is unparseable.

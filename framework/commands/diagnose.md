@@ -37,7 +37,7 @@ Add `--session <id>` for one session, `--root <path>` if not derivable. It print
 Read the aggregate against the framework's mission (high context, low tokens). Translate numbers into concrete framework changes — don't just restate them:
 
 - **Low fast-exit rate** on resume-shaped sessions → inboxes rarely empty (fine), or the §0 quick-gate isn't firing (investigate the cursor/`last_log_read` comparison).
-- **Low index hit-rate** → descriptions/keywords in `files.dsl` don't match how agents search. Recommend richer keywords or sharper descriptions; consider whether `files.dsl` is even populated yet.
+- **Low index hit-rate** → descriptions/keywords in `touched.dsl` don't match how agents search. Recommend richer keywords or sharper descriptions; consider whether `touched.dsl` is even populated yet.
 - **Deviations > lookups** → agents open source files without consulting the index. Check README §2's lookup rule is loaded, or that the index has coverage for the files being read.
 - **Redundant reads** → same file opened repeatedly in a session; the index isn't short-circuiting re-reads. Often a symptom of stale or missing descriptions.
 - **High source-read token estimate** → where the token budget is actually going; the files most-read are the best candidates for high-quality index entries.
