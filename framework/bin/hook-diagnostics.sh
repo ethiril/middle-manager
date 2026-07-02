@@ -57,10 +57,12 @@ except Exception:
 slug_cache = os.path.join(staging, session + ".slug")
 
 # Infer feature slug from any features/<slug>/ path; cache per session so that
-# later source reads (no feature path) route to the same feature.
+# later source reads (no feature path) route to the same feature. Only accept
+# slugs whose feature directory actually exists — command strings can mention
+# fixture/example paths that must not hijack the session's attribution.
 slug = None
 match = re.search(r"features/([a-z0-9][a-z0-9-]*)/", detail)
-if match:
+if match and os.path.isdir(os.path.join(root, "features", match.group(1))):
     slug = match.group(1)
     try:
         with open(slug_cache, "w") as handle:
@@ -74,11 +76,14 @@ else:
     except Exception:
         slug = None
 
-if slug:
+# Only attribute to a feature that actually exists — a slug scraped from a
+# command string (test fixtures, docs examples) must never scaffold a phantom
+# features/<slug>/ directory as a side effect.
+if slug and os.path.isdir(os.path.join(root, "features", slug)):
     target_dir = os.path.join(root, "features", slug, ".diagnostics")
     target = os.path.join(target_dir, session + ".trace")
 else:
-    # No feature established yet — stage so nothing is lost.
+    # No (real) feature established yet — stage so nothing is lost.
     target_dir = staging
     target = os.path.join(target_dir, session + ".unattributed.trace")
 

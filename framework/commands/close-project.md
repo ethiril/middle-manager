@@ -34,7 +34,7 @@ Write `features/<slug>/digest/<UTC-ISO-timestamp>Z-<your-repo>.md`:
 ---
 type: digest
 kind: closing
-from: <your-repo>
+author: <your-repo>
 at: <ISO with colons>
 summary: <one sentence, ≤ 30 words — what was closed and why>
 refs: [<final PRs, decisions, contracts>]
