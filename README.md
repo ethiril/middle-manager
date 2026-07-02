@@ -1,5 +1,9 @@
 > If you're an agent reading this, stop here. This file is written for humans, and your protocol lives in [`framework/README.md`](./framework/README.md).
 
+<p align="center">
+  <img src="framework/assets/middle-manager.png" alt="Middle manager" width="400">
+</p>
+
 # shared-context
 
 Mission Control for multi-repo Claude Code agents. Each agent works in its own repo and gossips with the others by appending timestamped files into per-feature folders here. As the human you open `dashboard.html` to stay aligned without having to parse logs.
