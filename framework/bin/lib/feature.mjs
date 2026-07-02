@@ -390,7 +390,12 @@ export function openObligations(feature) {
 }
 
 export function statusOf(feature) {
-  return feature.orchestrator?.fm?.status || feature.mission?.fm?.status || 'unknown';
+  // Terminal MISSION status (done/paused, set by /close-project) wins over a
+  // snapshot that predates the close — snapshots mirror terminal status only
+  // when /refresh has run since, which in practice it hasn't.
+  const missionStatus = feature.mission?.fm?.status;
+  if (missionStatus === STATUSES.DONE || missionStatus === STATUSES.PAUSED) return missionStatus;
+  return feature.orchestrator?.fm?.status || missionStatus || 'unknown';
 }
 
 export function isStale(feature, staleDays) {
@@ -626,7 +631,7 @@ export function attentionItems(features, staleDays) {
       for (const blocker of blockedOn) {
         const trimmed = (blocker || '').trim();
         if (!trimmed) continue;
-        if (trimmed.toLowerCase().startsWith('nothing')) continue;
+        if (/^(nothing|none|n\/a|-)\b/i.test(trimmed)) continue;
         if (isHumanBlocker(trimmed)) continue;
         items.push({
           slug: feature.slug,

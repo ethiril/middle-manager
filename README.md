@@ -32,22 +32,23 @@ If you'd rather do it by hand, the four sub-steps are spelled out further down.
 
 ## Slash commands
 
-There are eleven commands in total: three for setup, five for daily work, two situational, one cross-feature, and one for wrap-up.
+There are twelve commands in total: two for setup, five for daily work, three situational, one cross-feature, and one for wrap-up.
 
 ### Set up
-- `/bootstrap <slug>` — founding repo. Scaffolds the feature, drops a `[fy]` announcement, writes the first snapshot.
+- `/bootstrap <slug> [--light]` — founding repo. Scaffolds the feature, drops a `[fy]` announcement, writes the first snapshot. `--light` (or auto for single-repo features) skips the multi-repo ceremony; a later `/join` upgrades it.
 - `/join <slug>` — every other repo, once. Writes the repo's first positional + `[fy]`. Safe to re-run (redirects to `/resume`).
 
 ### Work (every session)
-- `/resume <slug>` — first message. Clears the inbox; surfaces asks, blockers, contract changes.
-- `/handoff <slug>` — before `/clear`. Digest if useful; always writes the cursor.
-- `/pivot <slug> <reason>` — direction shifted. Tombstones stale decisions/contracts.
+- `/resume <slug>` — first message. Clears the inbox; surfaces asks, blockers, contract changes, and open `owed.dsl` obligations.
+- `/handoff <slug>` — before `/clear`. Digest if useful; sweeps the session for promised-but-unwritten follow-ups into `owed.dsl`; always writes the cursor.
+- `/pivot <slug> <reason>` — direction shifted. Tombstones stale decisions/contracts and notifies affected repos at decision time (the deploy becomes an `owed.dsl` line).
 - `/refresh <slug>` — rebuild orchestrator snapshot + `dashboard.html` + `_index.md`.
 - `/tighten <slug>` — review + refactor + test the current branch's changes.
 
 ### Situational
 - `/catch-up <slug>` — cold start after a long break. Deeper read than `/resume`.
 - `/audit <slug>` — full history including superseded entries. Use sparingly.
+- `/diagnose <slug>` — analyze opt-in diagnostics traces: index hit-rate, resume fast-exits, protocol deviations.
 
 ### Cross-feature
 - `/global-add <project> <category> <slug>` — add or update a `globals/<project>/` entry shared across features.
@@ -123,10 +124,14 @@ The **framework** folder is shareable across teams, while the repo root holds **
 open dashboard.html
 ```
 
-Items needing your attention pin to the top, and there are two sources that feed them.
+Items needing your attention pin to the top. Several sources feed them:
 
 - The **orchestrator snapshot's "Open for the human"** section — rich prose, refreshed whenever you run `/refresh <slug>`.
-- The **per-repo positional `blocked_on`** field — terse, and it surfaces the moment a repo writes a positional with a non-empty blocker, so no `/refresh` is needed.
+- The **per-repo positional `blocked_on`** field — terse, and it surfaces the moment a repo writes a positional with a non-empty blocker, so no `/refresh` is needed. Blockers prefixed `human:` mean only you can clear them; they pin to the top and never age out.
+- **Open `owed.dsl` obligations** — writes a repo promised for later (a follow-up notification, a contract bump gated on a deploy) that haven't happened yet. `/close-project done` refuses while any are open.
+- **Lifecycle flags** — a feature still `active` with no writes for 14+ days gets a "close or pause?" nag; a repo whose cursor predates the latest pivot gets a "working from a pre-pivot brief" warning.
+
+If a feature's snapshot has been overtaken by newer writes, the feature page shows a **stale-snapshot banner** and a mechanically derived current state (latest per-repo positions, digests, unanswered questions) — trust that over the old snapshot prose, and run `/refresh` when you want the narrative rebuilt.
 
 Per-feature pages live alongside the main view, and the latest orchestrator snapshot under each feature is what you would skim if you've been away for a while.
 
@@ -173,10 +178,10 @@ There are two hooks to add. Paste the block below as a sibling of the existing `
 }
 ```
 
-- `hook-lint.sh` keeps new files under `features/<slug>/` inside per-artifact word budgets. It warns on stderr by default, but you can set `SHARED_CONTEXT_LINT_MODE=block` to make violations block the write.
+- `hook-lint.sh` validates new files under `features/<slug>/`: word budgets, canonical filenames, format grammar, identity roster. It **blocks** violating writes by default (the agent sees why and re-plans); set `SHARED_CONTEXT_LINT_MODE=warn` to downgrade to stderr warnings.
 - `hook-render.sh` regenerates `dashboard.html` from raw state. It's pure aggregation with no LLM cost.
 
-There's an optional third hook, `framework/bin/hook-orchestrate.sh` under PostToolUse, which auto-snapshots on every digest write. It's off by default, with `/refresh` as the controlled alternative.
+Two more hooks are optional: `framework/bin/hook-orchestrate.sh` (PostToolUse) auto-snapshots on every digest write — off by default, with `/refresh` as the controlled alternative — and `framework/bin/hook-diagnostics.sh` (PreToolUse on `Read|Write|Edit|Bash`) records zero-token usage traces that `/diagnose` analyzes.
 
 ### 3. Point each repo's `CLAUDE.md` at this folder
 
