@@ -181,7 +181,11 @@ There are two hooks to add. Paste the block below as a sibling of the existing `
 - `hook-lint.sh` validates new files under `features/<slug>/`: word budgets, canonical filenames, format grammar, identity roster. It **blocks** violating writes by default (the agent sees why and re-plans); set `SHARED_CONTEXT_LINT_MODE=warn` to downgrade to stderr warnings.
 - `hook-render.sh` regenerates `dashboard.html` from raw state. It's pure aggregation with no LLM cost.
 
-Two more hooks are optional: `framework/bin/hook-orchestrate.sh` (PostToolUse) auto-snapshots on every digest write — off by default, with `/refresh` as the controlled alternative — and `framework/bin/hook-diagnostics.sh` (PreToolUse on `Read|Write|Edit|Bash`) records zero-token usage traces that `/diagnose` analyzes.
+Three more hooks are worth knowing about:
+
+- `framework/bin/hook-session-cursor.sh` (SessionEnd; wired by `wire-repo.sh`) — the `/handoff` safety net. If a session ends without a handoff, it writes a trace-derived `auto: true` shadow cursor so the next resume stays cheap. Runs after the model is gone, so it costs zero tokens; it's inert unless diagnostics traces exist.
+- `framework/bin/hook-diagnostics.sh` (PreToolUse on `Read|Write|Edit|Bash`; opt-in) — records zero-token usage traces that `/diagnose` analyzes, and that the auto-cursor derives from.
+- `framework/bin/hook-orchestrate.sh` (PostToolUse; off by default) — auto-snapshots on every digest write via a headless model call. The only hook that costs real tokens, which is why `/refresh` is the controlled alternative.
 
 ### 3. Point each repo's `CLAUDE.md` at this folder
 

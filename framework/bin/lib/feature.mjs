@@ -557,6 +557,67 @@ export function staleBriefs(feature) {
   return flagged;
 }
 
+// --- Unswept-promise detection --------------------------------------------
+//
+// A promise written into a log/digest ("will [fy] after deploy", "bump to vX
+// pending") with no matching owed.dsl line is a write waiting to be silently
+// dropped. This catches the written ones mechanically; promises that only
+// ever lived in conversation are unrecoverable by anything render-side.
+
+const PROMISE_PATTERNS = [
+  // "owed" as a promise — not mentions of the ledger mechanism itself
+  // ("owed.dsl", "owed grammar/ledger/line(s)", "becomes/became owed").
+  /(?<!\bbecomes\s)(?<!\bbecome\s)(?<!\bbecame\s)\bowed\b(?!\.dsl|\s*(?:grammar|ledger|lines?|format|sweep))/i,
+  /\bwill\s+(?:\[?(?:fy|ch|cc|a|tk)\]?\b|notify|announce|publish|bump|send|write|follow\s+up)/i,
+  /\bpending\s+(?:the\s+)?(?:deploy|merge|release|commit|human)/i,
+  /\bonce\s+[^.|]{0,50}?\b(?:lands?|deploys?|merges?|ships?)\b/i,
+  /\bafter\s+(?:the\s+)?(?:deploy|merge|release)\b/i,
+];
+
+const MAX_UNSWEPT_FLAGS = 5;
+
+function promiseSnippet(text) {
+  for (const pattern of PROMISE_PATTERNS) {
+    const match = text.match(pattern);
+    if (!match) continue;
+    const start = Math.max(0, match.index - 20);
+    const snippet = text.slice(start, match.index + match[0].length + 30).replace(/\s+/g, ' ').trim();
+    return `${start > 0 ? '…' : ''}${snippet}…`;
+  }
+  return null;
+}
+
+// Files whose text contains a promise phrase but which no owed.dsl line
+// references. Active features only — a closed feature's unfulfilled promises
+// are recorded in its closing digest instead of nagging forever.
+export function unsweptPromises(feature) {
+  const missionStatus = feature.mission?.fm?.status;
+  if (missionStatus === STATUSES.DONE || missionStatus === STATUSES.PAUSED) return [];
+
+  const coveredStems = new Set();
+  for (const entry of feature.owed || []) {
+    for (const ref of [...(entry.refs || []), ...(entry.done?.refs || [])]) {
+      coveredStems.add(refStem(ref));
+    }
+  }
+
+  const flagged = [];
+  const scan = (items, folder, skip) => {
+    for (const item of items) {
+      if (flagged.length >= MAX_UNSWEPT_FLAGS) return;
+      if (item.fm?.status === STATUSES.SUPERSEDED) continue;
+      if (skip && skip(item)) continue;
+      if (coveredStems.has(refStem(item.filename))) continue;
+      const snippet = promiseSnippet(`${item.fm?.summary || ''} ${item.body || ''}`);
+      if (snippet) flagged.push({ folder, filename: item.filename, snippet });
+    }
+  };
+
+  scan(feature.browse?.log || [], 'log', item => item.fm?.kind === 'ack');
+  scan(feature.browse?.digest || [], 'digest', item => item.fm?.kind === 'closing');
+  return flagged;
+}
+
 // Aggregates "Open for the human" bullets across ACTIVE features. Stale or
 // archived features don't surface here — they're not currently in play.
 // Two sources, listed in this order on the dashboard:
@@ -645,6 +706,14 @@ export function attentionItems(features, staleDays) {
       items.push({
         slug: feature.slug,
         text: `**${brief.repo}** is working from a pre-pivot brief — cursor predates \`${brief.newestPivot}\` (${brief.newestPivotTs})`,
+      });
+    }
+
+    // Source 4: written promises with no owed.dsl line.
+    for (const promise of unsweptPromises(feature)) {
+      items.push({
+        slug: feature.slug,
+        text: `possible unswept promise in \`${promise.folder}/${promise.filename}\` ("${promise.snippet}") — add an owed.dsl line or resolve it`,
       });
     }
   }

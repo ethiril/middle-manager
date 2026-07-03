@@ -7,7 +7,7 @@ import { extractSummary, extractSection, extractBullets } from './markdown.mjs';
 import {
   rowFor, authorOf, snapshotFreshness, deriveCurrentState,
   idleInfo, staleBriefs, isHumanBlocker, stripHumanBlockerPrefix,
-  openObligations,
+  openObligations, unsweptPromises,
 } from './feature.mjs';
 
 const CLOSED_TICKET_STATUSES = new Set(['done', 'cancelled']);
@@ -76,6 +76,9 @@ function appendLifecycleFlagsSection(lines, feature) {
   }
   for (const brief of staleBriefs(feature)) {
     flags.push(`**${brief.repo} has a pre-pivot brief** — \`cursors/${brief.repo}/current.md\` predates \`log/${brief.newestPivot}\`; re-read the pivot before resuming`);
+  }
+  for (const promise of unsweptPromises(feature)) {
+    flags.push(`**Possible unswept promise** in \`${promise.folder}/${promise.filename}\` ("${promise.snippet}") — no owed.dsl line references it; add one (or one with \`done: … refs: cancelled — <reason>\` to dismiss)`);
   }
 
   if (!flags.length) return;

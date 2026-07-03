@@ -285,6 +285,9 @@ contracts_synced:
   auth-api: 2026-05-15T14-23-00Z-backend-v0.3.0.md
 last_decision_read: 2026-05-15T14-23-00Z-use-jwt.md
 # body: one short line — what next-session-you should remember in five words
+# Optional `auto: true`: written by the SessionEnd safety net (hook-session-cursor.sh)
+# when a session ended without /handoff — trace-derived bookmark only, no digest
+# behind it. Treat as a valid cursor; expect no session synthesis to accompany it.
 ```
 
 ```yaml
