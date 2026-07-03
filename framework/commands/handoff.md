@@ -5,6 +5,8 @@ argument-hint: <feature-slug>
 
 Handoff on feature **$ARGUMENTS** before `/clear` or session end. Protocol: `framework/README.md` §2 → Session end.
 
+**Safety nets exist; this command is still the quality path.** If a session ends without /handoff, the SessionEnd hook writes a trace-derived `auto: true` cursor (bookmark only), and the renderer flags written-but-unswept promises. What no net can recover is the digest — session synthesis lives in your context and dies with it — and promises that were never written down. That's what these steps are for.
+
 **Format note (see README §7):** Digest and cursor stay YAML+body — no DSL writes in this command. But the **count** in step 1 spans both DSL entries (`log/*.dsl`) and legacy `log/*.md`.
 
 **Three steps, in order: digest → obligation sweep → cursor.**

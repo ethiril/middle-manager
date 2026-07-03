@@ -9,7 +9,8 @@ Performs four edits, in order, against an already-checked-out repo:
 
   1. <repo>/.claude/settings.local.json
        permissions.allow + hooks (PreToolUse Write → hook-lint.sh;
-       PostToolUse Write|Edit → hook-render.sh) + framework version marker.
+       PostToolUse Write|Edit → hook-render.sh; SessionEnd →
+       hook-session-cursor.sh) + framework version marker.
   2. <repo>/CLAUDE.md
        Appends a one-line pointer at "Cross-repo coordination lives at …"
        if not already present. Creates the file if it doesn't exist.
@@ -44,12 +45,13 @@ from typing import Any
 # Resolved once. Layout assumption: framework/bin/wire-repo.py.
 SCRIPT_PATH = Path(__file__).resolve()
 SHARED_CONTEXT_ROOT = SCRIPT_PATH.parent.parent.parent
-FRAMEWORK_VERSION = 3
+FRAMEWORK_VERSION = 4
 
 # Hook payloads applied to a repo's settings.local.json. The matcher / command
 # pairs are stable across repos; only SHARED_CONTEXT_ROOT varies.
 LINT_HOOK_RELATIVE = "framework/bin/hook-lint.sh"
 RENDER_HOOK_RELATIVE = "framework/bin/hook-render.sh"
+SESSION_CURSOR_HOOK_RELATIVE = "framework/bin/hook-session-cursor.sh"
 
 
 def info(msg: str) -> None:
@@ -127,6 +129,16 @@ def patch_settings_local(repo_dir: Path) -> bool:
     else:
         info("PostToolUse(Write|Edit) → hook-render.sh already wired")
 
+    # Auto-cursor safety net: writes a shadow cursor when a session ends
+    # without /handoff. Zero-token (runs after the model is gone) and inert
+    # unless diagnostics-mode traces exist, so it's safe to wire by default.
+    cursor_cmd = f"{SHARED_CONTEXT_ROOT}/{SESSION_CURSOR_HOOK_RELATIVE}"
+    if upsert_matcherless_hook(hooks, "SessionEnd", command=cursor_cmd):
+        info("added SessionEnd → hook-session-cursor.sh")
+        mutated = True
+    else:
+        info("SessionEnd → hook-session-cursor.sh already wired")
+
     # ---- framework version marker ----
     if data.get("shared_context_framework_version") == FRAMEWORK_VERSION:
         info(f"framework version marker already = {FRAMEWORK_VERSION}")
@@ -161,6 +173,21 @@ def upsert_hook(hooks: dict, event: str, *, matcher: str, command: str) -> bool:
         "matcher": matcher,
         "hooks": [{"type": "command", "command": command}],
     })
+    return True
+
+
+def upsert_matcherless_hook(hooks: dict, event: str, *, command: str) -> bool:
+    """Ensure `hooks[event]` runs `command`. For events with no matcher
+    concept (SessionStart/SessionEnd). Returns True if mutated."""
+    entries = hooks.setdefault(event, [])
+    for entry in entries:
+        commands_list = entry.setdefault("hooks", [])
+        if any(h.get("command") == command for h in commands_list):
+            return False
+    if entries:
+        entries[0].setdefault("hooks", []).append({"type": "command", "command": command})
+    else:
+        entries.append({"hooks": [{"type": "command", "command": command}]})
     return True
 
 
