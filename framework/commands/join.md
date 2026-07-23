@@ -18,9 +18,9 @@ Join feature **$ARGUMENTS** — announce your repo's presence and write your fir
 
 **Permissions live globally now.** The shared-context bundle (`Read`, `Write`, `Edit`, `Bash(node …/render-dashboard.mjs)`, `Bash(date -u *)`) is managed by `setup-claude.sh` in `~/.claude/settings.json` — do **not** add these to per-repo `.claude/settings.local.json`. If you hit permission prompts for any of those during this session, the bundle isn't enrolled on this machine yet; tell the user to run `framework/bin/setup-claude.sh` and choose `apply`.
 
-**Framework version marker** — this is per-repo state. Open `.claude/settings.local.json` in your CWD and set top-level field `"shared_context_framework_version": 4`. Tells future `/resume` and `/catch-up` sessions in this repo that you've absorbed README §7 at v4, so they can skip re-reading it. Bump the value when README §7 declares a new `FRAMEWORK_VERSION`.
+**Framework version marker** — this is per-repo state. Open `.claude/settings.local.json` in your CWD and set top-level field `"shared_context_framework_version": 5`. Tells future `/resume` and `/catch-up` sessions in this repo that you've absorbed README §7 at v5, so they can skip re-reading it. Bump the value when README §7 declares a new `FRAMEWORK_VERSION`.
 
-Idempotent: skip if the marker is already present. If the file doesn't exist, create it with `{"shared_context_framework_version": 4}`.
+Idempotent: skip if the marker is already at the current value. If the file doesn't exist, create it with `{"shared_context_framework_version": 5}`.
 
 ### 1. Hard-check: not already joined
 

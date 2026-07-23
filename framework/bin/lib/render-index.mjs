@@ -7,7 +7,7 @@ import { extractSummary, extractSection, extractBullets } from './markdown.mjs';
 import {
   rowFor, authorOf, snapshotFreshness, deriveCurrentState,
   idleInfo, staleBriefs, isHumanBlocker, stripHumanBlockerPrefix,
-  openObligations, unsweptPromises,
+  openObligations, unsweptPromises, invalidatedTriggers,
 } from './feature.mjs';
 
 const CLOSED_TICKET_STATUSES = new Set(['done', 'cancelled']);
@@ -80,6 +80,9 @@ function appendLifecycleFlagsSection(lines, feature) {
   for (const promise of unsweptPromises(feature)) {
     flags.push(`**Possible unswept promise** in \`${promise.folder}/${promise.filename}\` ("${promise.snippet}") — no owed.dsl line references it; add one (or one with \`done: … refs: cancelled — <reason>\` to dismiss)`);
   }
+  for (const inv of invalidatedTriggers(feature)) {
+    flags.push(`**Owed-line trigger answered** — **${inv.obligation.repo}**'s open line ("${inv.obligation.what.slice(0, 90)}") refs \`log/${inv.askFile}\`, which \`log/${inv.answerFile}\` has since answered — owner: confirm the trigger still stands, update it, or resolve with \`done: … refs: cancelled — <reason>\``);
+  }
 
   if (!flags.length) return;
   lines.push('## Lifecycle flags');
@@ -96,8 +99,9 @@ function appendObligationsSection(lines, feature) {
   lines.push('## Open obligations (owed.dsl — promised writes not yet fulfilled)');
   for (const obligation of open) {
     const trigger = obligation.trigger ? ` · trigger: ${obligation.trigger}` : '';
+    const unblocked = obligation.unblocked ? ` · **TRIGGER FIRED ${obligation.unblocked.at} — actionable now**` : '';
     const refs = obligation.refs.length ? ` · refs: ${obligation.refs.map(r => `\`${r}\``).join(', ')}` : '';
-    lines.push(`- **${obligation.repo}** owes: ${obligation.what}${trigger} · since ${obligation.at}${refs}`);
+    lines.push(`- **${obligation.repo}** owes: ${obligation.what}${trigger}${unblocked} · since ${obligation.at}${refs}`);
   }
   lines.push('');
 }
@@ -112,7 +116,11 @@ function appendDerivedStateSection(lines, feature, freshness) {
 
   lines.push('## Current state — read this first (derived; snapshot is stale)');
   lines.push('');
-  lines.push(`> **Snapshot stale since ${staleSince}** — newer writes exist (latest ${freshness.latestWrite}). Run \`/refresh ${feature.slug}\` to re-synthesise. Until then, the derived state below is the trustworthy entry point.`);
+  const writeCount = freshness.newerWrites || 0;
+  const refreshNudge = writeCount > 10
+    ? `**${writeCount} writes since — run \`/refresh ${feature.slug}\` FIRST** (stale-snapshot rule, /resume step 1).`
+    : `${writeCount} write${writeCount === 1 ? '' : 's'} since. Run \`/refresh ${feature.slug}\` to re-synthesise.`;
+  lines.push(`> **Snapshot stale since ${staleSince}** — newer writes exist (latest ${freshness.latestWrite}). ${refreshNudge} Until then, the derived state below is the trustworthy entry point.`);
   lines.push('');
 
   if (positionals.length) {

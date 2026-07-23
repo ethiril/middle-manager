@@ -15,9 +15,9 @@ Resume on feature **$ARGUMENTS**. Light state-load → apply pivots → pull inb
 
 **Once-per-session (skip if loaded):** `framework/README.md`, `AGENTS.md` → identify yourself from CWD.
 
-**Format-protocol skip rule:** Check `shared_context_framework_version` in your repo's `<CWD>/.claude/settings.local.json` (**not** `~/.claude/settings.local.json`). If it equals **4** (current — declared at README §7's `FRAMEWORK_VERSION`), use the format note below and skip re-reading §7. If missing/lower, read §7 in full, then bump the field. If higher, your slash command is out of date — flag to user.
+**Format-protocol skip rule:** Check `shared_context_framework_version` in your repo's `<CWD>/.claude/settings.local.json` (**not** `~/.claude/settings.local.json`). If it equals **5** (current — declared at README §7's `FRAMEWORK_VERSION`), use the format note below and skip re-reading §7. If missing/lower, read §7 in full, then bump the field. If higher, your slash command is out of date — flag to user.
 
-**Format note (≈ README §7, v4):** Logs are per-event DSL files in `log/` (`<iso>Z-<repo>-<slug>.dsl`, one line: `from > to [kind] @at: summary | refs | body`; ack slugs use `-ak-`, pivots `-pv-`). Repo statuses are `<iso>Z.positional`. Contracts are `<iso>Z-<repo>-v<X.Y.Z>.dsl`. Rolling files: `owed.dsl` at the feature root (`<iso> <repo> owes: … | trigger: … | refs: …`, resolve by appending ` | done: …`) and per-repo `touched.dsl` (`path | @iso: desc | keywords: …`); protocol is README §2. Legacy `*.md`+YAML and Z-less filenames still parse.
+**Format note (≈ README §7, v5):** Logs are per-event DSL files in `log/` (`<iso>Z-<repo>-<slug>.dsl`, one line: `from > to [kind] @at: summary | refs | body`; ack slugs use `-ak-`, pivots `-pv-`; a targeted single-recipient `[ak]` may carry a body, broadcast `> all [ak]` sweeps stay body-less). Repo statuses are `<iso>Z.positional`. Contracts are `<iso>Z-<repo>-v<X.Y.Z>.dsl`. Rolling files: `owed.dsl` at the feature root (`<iso> <repo> owes: … | trigger: … | refs: …`; resolve by appending ` | done: …`, cancel with ` | done: <iso> refs: cancelled — <reason>`, mark a fired trigger with ` | unblocked: <iso> refs: …`) and per-repo `touched.dsl` (`path | @iso: desc | keywords: …`); protocol is README §2. Legacy `*.md`+YAML and Z-less filenames still parse.
 
 ### 0. Inbox quick-gate (early exit if empty)
 
@@ -33,7 +33,7 @@ This is the common case for a quiet ping between sessions; the gate avoids the o
 Read in order, stop when you have enough:
 
 1. `features/$ARGUMENTS/MISSION.md` — feature identity. **If frontmatter has `project: <id>`,** also read `globals/<id>/PROJECT.md` + `globals/<id>/_index.md` on the first resume of a session (cheap — index is a slug+keywords+summary table). On subsequent resumes within the same session, skip. **Never bulk-load** entry files from `architecture/`/`conventions/`/`glossary/`; pull a specific entry only when your task hits matching keywords (README §2).
-2. Latest file in `features/$ARGUMENTS/orchestrator/` — your checkpoint. Treat everything older than its `at:` as absorbed. Fall back to newest `digest/` if no snapshot.
+2. Latest file in `features/$ARGUMENTS/orchestrator/` — your checkpoint. Treat everything older than its `at:` as absorbed. Fall back to newest `digest/` if no snapshot. **Stale-snapshot rule:** if `_index.md` banners the snapshot as stale by **more than 10 writes** (its "derived state" block lists the newer-writes gap), run `/refresh $ARGUMENTS` *first* and resume from the fresh snapshot — don't keep working from a checkpoint the whole feature has outrun.
 3. `features/$ARGUMENTS/cursors/<self>/current.md` — your bookmark (`last_log_read`, `last_pivot_read`, etc). Legacy fallback: latest timestamped file. No cursor: treat everything newer than the checkpoint's `at:` as new.
 4. `features/$ARGUMENTS/repos/<self>/` newest file (`.positional`, fallback `.md`) — your task brief.
 

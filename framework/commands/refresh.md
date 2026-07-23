@@ -13,9 +13,9 @@ Read `framework/orchestrator/brief.md`. For `/refresh` you write as `orchestrato
 
 ### 2. Read inputs (per the brief)
 
-**Format-protocol skip rule:** Check `shared_context_framework_version` in `<CWD>/.claude/settings.local.json` (as orchestrator your CWD is typically the shared-context root, so this is the repo-root settings file — **not** `~/.claude/settings.local.json`). If it equals **4** (current — declared at README §7's `FRAMEWORK_VERSION`), the format note below is a complete substitute and **you can skip re-reading §7 entirely.** If missing or lower, read §7 in full, then update the field to 4.
+**Format-protocol skip rule:** Check `shared_context_framework_version` in `<CWD>/.claude/settings.local.json` (as orchestrator your CWD is typically the shared-context root, so this is the repo-root settings file — **not** `~/.claude/settings.local.json`). If it equals **5** (current — declared at README §7's `FRAMEWORK_VERSION`), the format note below is a complete substitute and **you can skip re-reading §7 entirely.** If missing or lower, read §7 in full, then update the field to 5.
 
-**Format note (≈ README §7, v4):** Inputs span DSL (`log/*.dsl`, `repos/<repo>/*.positional`, `contracts/<api>/*.dsl`, `owed.dsl`) and YAML (`MISSION.md`, `orchestrator/`, `digest/`, `decisions/`, legacy `.md` siblings of any of the above). Read both shapes; filter by the same fields. Open `owed.dsl` lines whose trigger involves the human belong in "Open for the human". The per-repo `touched.dsl` file index is agent working memory, **not** a dashboard input — don't read it here.
+**Format note (≈ README §7, v5):** Inputs span DSL (`log/*.dsl`, `repos/<repo>/*.positional`, `contracts/<api>/*.dsl`, `owed.dsl`) and YAML (`MISSION.md`, `orchestrator/`, `digest/`, `decisions/`, legacy `.md` siblings of any of the above). Read both shapes; filter by the same fields. Open `owed.dsl` lines whose trigger involves the human belong in "Open for the human"; a line with an `unblocked:` section has a fired trigger — surface it as actionable now. The per-repo `touched.dsl` file index is agent working memory, **not** a dashboard input — don't read it here.
 
 1. `features/$ARGUMENTS/MISSION.md` (YAML).
 2. Previous snapshot — `features/$ARGUMENTS/orchestrator/` latest file (YAML).
