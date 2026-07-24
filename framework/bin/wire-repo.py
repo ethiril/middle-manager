@@ -8,7 +8,7 @@ the repo. Idempotent — re-running is safe and prints what it would (re)do.
 Performs four edits, in order, against an already-checked-out repo:
 
   1. <repo>/.claude/settings.local.json
-       permissions.allow + hooks (PreToolUse Write → hook-lint.sh;
+       permissions.allow + hooks (PreToolUse Write|Edit|Bash → hook-lint.sh;
        PostToolUse Write|Edit → hook-render.sh; SessionEnd →
        hook-session-cursor.sh) + framework version marker.
   2. <repo>/CLAUDE.md
@@ -45,7 +45,7 @@ from typing import Any
 # Resolved once. Layout assumption: framework/bin/wire-repo.py.
 SCRIPT_PATH = Path(__file__).resolve()
 SHARED_CONTEXT_ROOT = SCRIPT_PATH.parent.parent.parent
-FRAMEWORK_VERSION = 4
+FRAMEWORK_VERSION = 5
 
 # Hook payloads applied to a repo's settings.local.json. The matcher / command
 # pairs are stable across repos; only SHARED_CONTEXT_ROOT varies.
@@ -117,11 +117,16 @@ def patch_settings_local(repo_dir: Path) -> bool:
     lint_cmd = f"{SHARED_CONTEXT_ROOT}/{LINT_HOOK_RELATIVE}"
     render_cmd = f"{SHARED_CONTEXT_ROOT}/{RENDER_HOOK_RELATIVE}"
 
-    if upsert_hook(hooks, "PreToolUse", matcher="Write", command=lint_cmd):
-        info("added PreToolUse(Write) → hook-lint.sh")
+    # v4.1: lint also guards Bash artifact writes and owed.dsl Edits. Migrate
+    # any pre-existing Write-only lint entry to the broader matcher.
+    if remove_hook(hooks, "PreToolUse", matcher="Write", command=lint_cmd):
+        info("removed legacy PreToolUse(Write) → hook-lint.sh entry")
+        mutated = True
+    if upsert_hook(hooks, "PreToolUse", matcher="Write|Edit|Bash", command=lint_cmd):
+        info("added PreToolUse(Write|Edit|Bash) → hook-lint.sh")
         mutated = True
     else:
-        info("PreToolUse(Write) → hook-lint.sh already wired")
+        info("PreToolUse(Write|Edit|Bash) → hook-lint.sh already wired")
 
     if upsert_hook(hooks, "PostToolUse", matcher="Write|Edit", command=render_cmd):
         info("added PostToolUse(Write|Edit) → hook-render.sh")
@@ -174,6 +179,25 @@ def upsert_hook(hooks: dict, event: str, *, matcher: str, command: str) -> bool:
         "hooks": [{"type": "command", "command": command}],
     })
     return True
+
+
+def remove_hook(hooks: dict, event: str, *, matcher: str, command: str) -> bool:
+    """Remove `command` from the entry with `matcher` (dropping the entry if it
+    empties). Used to migrate hooks to a new matcher. Returns True if mutated."""
+    entries = hooks.get(event) or []
+    for entry in entries:
+        if entry.get("matcher") != matcher:
+            continue
+        commands_list = entry.get("hooks") or []
+        remaining = [h for h in commands_list if h.get("command") != command]
+        if len(remaining) == len(commands_list):
+            return False
+        if remaining:
+            entry["hooks"] = remaining
+        else:
+            entries.remove(entry)
+        return True
+    return False
 
 
 def upsert_matcherless_hook(hooks: dict, event: str, *, command: str) -> bool:

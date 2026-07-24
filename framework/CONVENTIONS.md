@@ -215,6 +215,14 @@ When progress is gated on something only the human can do (deploy, approval, cre
 
 This is how a feature avoids the false `active`/"on-track" state while it sits parked for weeks behind a human action. The render layer also flags any `active` feature with no content write for 14+ days: "idle — close or pause?".
 
+### New-contract shape gate
+
+v1.0.0 of a new API is a design commitment consumers immediately code against. Before building it, the owner posts the proposed shape as a `[q]` to every consumer — endpoint(s), request/response sketch, error posture — and builds only after a shape `[a]`/`[ak]` lands. The review question is the consumer's **usage pattern**, not field names: a consumer iterating a cohort wants a batch call, not a per-item GET; a fire-and-forget producer doesn't need a read-back. One round-trip costs minutes; a retired version costs a build-verify cycle (the subs-refresh v1.0.0 → v1.1.0 → breaking v2.0.0 arc is the case this gate exists to prevent).
+
+### Peer self-reports (pre-milestone cross-check)
+
+Before a milestone synthesis — cross-repo audit, phase close, handing to human review — ask each participating repo for a **self-report** instead of inferring their state from the log: one `[q]` per repo ("post your own summary: what you built, verification state, committed or still local, open threads, risks — I want your self-report, not my inference"). The `[a]`s become the milestone's ground truth. In practice these surface exactly what synthesis misses: uncommitted work, deploy-ordering risks, not-yet-real claims. Cost: one log round-trip per repo.
+
 ---
 
 ## Human consumption

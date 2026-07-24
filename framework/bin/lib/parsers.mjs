@@ -202,6 +202,7 @@ export function parseOwedLine(line) {
     what: '',
     trigger: null,
     refs: [],
+    unblocked: null,
     done: null,
   };
 
@@ -212,7 +213,12 @@ export function parseOwedLine(line) {
     const segTrim = seg.trim();
     const triggerMatch = segTrim.match(/^trigger:\s*(.+)$/i);
     const refsMatch = segTrim.match(/^refs:\s*(.+)$/i);
+    const unblockedMatch = segTrim.match(/^unblocked:\s*(\S+)/i);
     const doneMatch = segTrim.match(/^done:\s*(\S+)(?:\s+refs:\s*(.+))?$/i);
+    if (unblockedMatch && !doneMatch) {
+      entry.unblocked = { at: unblockedMatch[1] };
+      continue;
+    }
     if (doneMatch) {
       entry.done = {
         at: doneMatch[1],

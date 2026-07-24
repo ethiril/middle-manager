@@ -97,7 +97,9 @@ Each command file owns its protocol. This table is just the index.
 | What happened                                | Write where                                                                                        |
 |----------------------------------------------|----------------------------------------------------------------------------------------------------|
 | Code change others should know about         | `log/<iso>-<self>-<slug>.dsl` (`[kind]` = `ch` or `fy`)                                            |
+| Designing a **brand-new** API (no version yet) | Shape-proposal `[q]` to every consumer first; build v1.0.0 only after a shape `[a]`/`[ak]` (see CONVENTIONS → shape gate) |
 | Changed/added an API surface                 | `contracts/<api>/<iso>-<repo>-v<version>.dsl` + `log/` `[cc]`                                      |
+| Published a **breaking** contract version    | `[cc]` as above **+** sweep `decisions/` for entries whose mechanism it retires — annotate or supersede each; if it retires a *built* design, ship `/pivot` with it |
 | Non-obvious design choice                    | `decisions/<iso>-<title>.md` + `log/` `[ch]` or `[fy]` referencing it                              |
 | Need something from another repo (blocking)  | `log/` `[q]`, `from > <repo>`                                                                       |
 | Open-ended discussion, not blocking          | `log/` `[q]`, non-blocking by tone                                                                  |
@@ -131,9 +133,14 @@ Tombstones: `<original-stem>.superseded.md` (retires a sibling); `<iso>-<repo>-v
 
 ## 7. Artefact formats
 
-**`FRAMEWORK_VERSION = 4`** — bumped when grammars change. Agents whose `.claude/settings.local.json` carries `"shared_context_framework_version": 4` can skip re-reading this section. `/bootstrap` and `/join` write the field.
+**`FRAMEWORK_VERSION = 5`** — bumped when grammars change. Agents whose `.claude/settings.local.json` carries `"shared_context_framework_version": 5` can skip re-reading this section. `/bootstrap` and `/join` write the field.
 
 **Bump triggers:** changing an existing format's grammar; introducing a new compact format flavour; renaming a kind code. **Non-bumps:** adding optional YAML fields with defaults; adding a new kind code that doesn't replace an existing one. Bumps require a `vN → vN+1: <what changed>` migration note.
+
+**`v4 → v5`:**
+- **Targeted `[ak]` may carry a body** — an ack to a **single repo** may include a substantive body ("received, and here's what I did with it"). Broadcast sweeps (`<self> > all [ak]`) stay batched and body-less. v4 forbade bodies on every ack; practice wrote them anyway, usefully — the spec now matches the useful practice. Lint enforces the split.
+- **owed.dsl `unblocked:` annotation** — optional labelled section marking a line's trigger as fired while the write itself is still owed: `| unblocked: <iso> [<note>] refs: <file>`. The line stays **open** (it resolves only via `done:`); the index badges it actionable-now.
+- **Cancel-resolution promoted into the ledger grammar** — `| done: <iso> refs: cancelled — <reason>` retires a line whose trigger died (declined [tk], direction change). Previously documented only in `/close-project`.
 
 **`v3 → v4`:**
 - **Batched acks** — `[ak]` is one file per session (`<self> > all [ak] @<iso>: absorbed <N> fyis | refs: <f1>,<f2>,...`), not one per fyi. See the log section below.
@@ -161,7 +168,7 @@ from > to [kind] @at: summary | refs: r1,r2 | body...
 - `@at` — ISO with colons (UTC). Legacy: leading `[at]` prefix; parser accepts both.
 - `summary` — ≤ 30 words. `refs:` — optional comma-separated paths. `body` — prose; pipe-escape (`\|`) embedded `|`.
 - `kind: pv` includes `supersedes: all-prior` (or comma-separated filenames/`@at`s) as a labelled section before `body`. The `[pv]` body is the **single authoritative account** of a pivot — later digests/snapshots/amendments reference its filename, max one recap line.
-- `kind: ak` is **batched** (v4): one file per session, `<self> > all [ak] @<iso>: absorbed <N> fyis | refs: <f1>,<f2>,...` — refs list every absorbed `[fy]`; no body. Never one ack file per fyi.
+- `kind: ak` has two shapes (v5): **broadcast sweep** — one file per session, `<self> > all [ak] @<iso>: absorbed <N> fyis | refs: <f1>,<f2>,...`, refs list every absorbed `[fy]`, **no body**, never one file per fyi; **targeted ack** — `<self> > <one-repo> [ak]` may carry a body when the acknowledgment says something ("received; here's what I did / what still stands"). If the body answers a `[q]`, it's an `[a]`, not an `[ak]`.
 - `q`-ask is **blocking** (asker can't proceed without `a`). `q`-question is non-blocking ("while you're here").
 
 Example `2026-05-15T14-23-00Z-api-welcome-email-cc.dsl`:
@@ -190,6 +197,9 @@ Resolved lines get ` | done: <iso> refs: <fulfilling-file>` appended in place:
 - `<what>` — the owed write, ≤ 20 words. Name the artefact kind (`[fy]`, contract bump, `[ch]`) and the audience.
 - `trigger:` — the event or date that makes the write due ("prod deploy", "flutter merge", "2026-06-01").
 - `refs:` — where the promise was made (log/digest file).
+- `unblocked:` *(optional, v5)* — `| unblocked: <iso> [<note>] refs: <file>` — the trigger has fired but the write hasn't happened yet. Line stays open; the index badges it actionable-now.
+- **Cancelling** *(v5)* — a line whose trigger died (declined `[tk]`, direction change) resolves with `| done: <iso> refs: cancelled — <reason>`. Owner-only, like any resolution.
+- Allowed labelled sections are exactly `trigger:`, `refs:`, `unblocked:`, `done:` — lint rejects others.
 - Pipe-escape (`\|`) embedded `|`.
 
 **Write at promise time, not from memory later.** Any phrasing like "will [fy] after…", "owed", "pending vX bump" in a log/digest you're writing means an `owed.dsl` line exists before your session ends (`/handoff` enforces this). Open lines are pinned on the dashboard's "Needs your attention" and in `_index.md`; `/close-project done` refuses while any line is open.
@@ -349,7 +359,9 @@ status: active | superseded
 - **`summary:` required** (≤ 30 words) on every agent-targeted file.
 - **One change → one file.** Don't bundle.
 - **Never write another repo's `repos/<them>/`.** Use `log/` with `to: [<them>]`.
-- **Every contract change ships with `[cc]`. Every direction change ships with `/pivot`.**
+- **Every contract change ships with `[cc]`. Every direction change ships with `/pivot`.** A direction change is anything that retires something already built or agreed — including a breaking contract version that deletes a built consumer design (see `/pivot` step 0).
+- **New contracts get consumer shape sign-off before the owner builds.** One `[q]`/`[a]` round-trip beats a retired version — review the consumer's *usage pattern* (a cohort-iterating cron wants a batch shape, not a per-item GET).
+- **A breaking `[cc]` ripples to `decisions/`.** Any decision whose wire mechanism the version retires gets a one-line mechanism note ("mechanism superseded by vX; principle unchanged") or a proper supersession — in the same session as the `[cc]`.
 - **One ticket, one location.** Cross-repo specs in `tickets/<slug>.md`, `refs:`-pointed from logs.
 - **Latest wins by filename sort.** UTC ISO timestamps; never sort by mtime.
 - **Skip superseded by default.** Use `/audit` if you need full history.

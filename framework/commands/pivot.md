@@ -9,6 +9,15 @@ Pivot writes are listed in `framework/README.md` §5 (row "Direction is changing
 
 **The `[pv]` log is the single authoritative record of the pivot.** No parallel digest retelling it, no full recap in the next snapshot or MISSION amendment — those reference the pivot filename with at most a one-line recap. (The retro found pivots retold 4–6×; every retelling is context tokens every later reader pays again.)
 
+### 0. Is this actually a pivot?
+
+**A pivot retires something already built or agreed** — a built/verified design, an accepted decision's mechanism, a contract surface a consumer has coded against.
+
+- Breaking contract version that retires a built design → **pivot**. The `[cc]` and the `[pv]` travel together; the pivot's tombstone scan (step 1) catches the decisions the `[cc]` alone would leave referencing dead mechanics.
+- Additive contract bump, scope change via MISSION amendment, tactic change inside your own repo → **not a pivot**.
+
+(The subs-refresh retro case: a breaking v2.0.0 deleted a built-and-verified 404-marker consumer design with no `[pv]` — two accepted decisions kept describing wire semantics that no longer existed.)
+
 ### 1. Scan for tombstone candidates
 
 Read:

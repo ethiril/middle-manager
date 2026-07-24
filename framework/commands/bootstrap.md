@@ -5,7 +5,7 @@ argument-hint: <feature-slug> [--light]
 
 Bootstrap new feature **$ARGUMENTS** as a *workshop*: scaffold instantly, then walk the human through intake → scope-out → planning. Each phase commits to `MISSION.md` so a `/clear` mid-workshop doesn't lose progress.
 
-**Format note (see README §7, v4):** `log/`, `repos/`, `contracts/` use compact formats; filename timestamps carry the `Z` suffix (`date -u +"%Y-%m-%dT%H-%M-%SZ"`). Everything else (MISSION, decisions, digest, orchestrator, cursor) is YAML+body.
+**Format note (see README §7, v5):** `log/`, `repos/`, `contracts/` use compact formats; filename timestamps carry the `Z` suffix (`date -u +"%Y-%m-%dT%H-%M-%SZ"`). Everything else (MISSION, decisions, digest, orchestrator, cursor) is YAML+body.
 
 **Light mode** (`--light` flag, or auto-selected at wrap-up when `## Repos involved` lists exactly one repo): single-repo features skip the multi-repo ceremony — no positional, no orchestrator snapshot, no join announcement. The retro measured ~5:1 boilerplate-to-content for single-repo features under the full scaffold. A later `/join` upgrades a light feature to the full scaffold.
 
@@ -30,9 +30,9 @@ Do this immediately on invocation. No `AskUserQuestion`, no prose-with-the-user.
 
 **Permissions live globally now.** The shared-context bundle (`Read`, `Write`, `Edit`, `Bash(node …/render-dashboard.mjs)`, `Bash(date -u *)`) is managed by `setup-claude.sh` in `~/.claude/settings.json` — do **not** add these to per-repo `.claude/settings.local.json`. If you find they're missing on this machine (you'll see permission prompts during this session), tell the user to run `framework/bin/setup-claude.sh` and choose `apply`.
 
-**Framework version marker** — this is per-repo state. Open `.claude/settings.local.json` in your CWD and set top-level field `"shared_context_framework_version": 4`. Tells future `/resume` and `/catch-up` sessions in this repo that you've absorbed README §7 at v4.
+**Framework version marker** — this is per-repo state. Open `.claude/settings.local.json` in your CWD and set top-level field `"shared_context_framework_version": 5`. Tells future `/resume` and `/catch-up` sessions in this repo that you've absorbed README §7 at v5.
 
-Idempotent: skip if the marker is already present. If the file doesn't exist, create it with `{"shared_context_framework_version": 4}`.
+Idempotent: skip if the marker is already at the current value. If the file doesn't exist, create it with `{"shared_context_framework_version": 5}`.
 
 ### 1b. Scaffold folders + empty MISSION
 

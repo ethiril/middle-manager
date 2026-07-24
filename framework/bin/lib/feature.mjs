@@ -428,25 +428,35 @@ export function staleReason(feature, staleDays) {
 // Newest content write across log/, digest/ and repos/ (all files, not just
 // the latest per repo). Generated files and orchestrator snapshots excluded.
 export function latestContentWrite(feature) {
+  return pickLatestTimestamp(contentWriteTimestamps(feature));
+}
+
+// All content-write timestamps (same sources as latestContentWrite).
+function contentWriteTimestamps(feature) {
   const candidates = [];
   for (const entry of feature.browse?.log || []) candidates.push(entry.ts || entry.fm?.at);
   for (const digest of feature.browse?.digest || []) candidates.push(digest.fm?.at || digest.ts);
   for (const statuses of Object.values(feature.browse?.repos || {})) {
     for (const status of statuses) candidates.push(status.fm?.at || status.ts);
   }
-  return pickLatestTimestamp(candidates);
+  return candidates.filter(Boolean);
 }
 
 // `stale: true` when the newest snapshot predates the newest content write.
+// `newerWrites` counts the writes since — the /resume stale-snapshot rule
+// (refresh first when > 10) keys off this number.
 // No snapshot at all is not "stale" — that's the bootstrap-missing case the
 // renderers already handle separately.
 export function snapshotFreshness(feature) {
   const snapshotAt = feature.orchestrator?.fm?.at
     || timestampFromFilename(feature.orchestrator?.filename);
-  if (!snapshotAt) return { stale: false, snapshotAt: null, latestWrite: null };
+  if (!snapshotAt) return { stale: false, snapshotAt: null, latestWrite: null, newerWrites: 0 };
   const latestWrite = latestContentWrite(feature);
   const stale = Boolean(latestWrite && String(latestWrite) > String(snapshotAt));
-  return { stale, snapshotAt, latestWrite };
+  const newerWrites = stale
+    ? contentWriteTimestamps(feature).filter(ts => String(ts) > String(snapshotAt)).length
+    : 0;
+  return { stale, snapshotAt, latestWrite, newerWrites };
 }
 
 const QUESTION_KINDS = new Set(['question', 'q', 'ask']);
@@ -569,7 +579,9 @@ const PROMISE_PATTERNS = [
   // ("owed.dsl", "owed grammar/ledger/line(s)", "becomes/became owed").
   /(?<!\bbecomes\s)(?<!\bbecome\s)(?<!\bbecame\s)\bowed\b(?!\.dsl|\s*(?:grammar|ledger|lines?|format|sweep))/i,
   /\bwill\s+(?:\[?(?:fy|ch|cc|a|tk)\]?\b|notify|announce|publish|bump|send|write|follow\s+up)/i,
-  /\bpending\s+(?:the\s+)?(?:deploy|merge|release|commit|human)/i,
+  // "pending commit/human" is a human-gated action, not an agent write
+  // promise — only deploy/merge/release imply a later agent [fy]/[ch].
+  /\bpending\s+(?:the\s+)?(?:deploy|merge|release)/i,
   /\bonce\s+[^.|]{0,50}?\b(?:lands?|deploys?|merges?|ships?)\b/i,
   /\bafter\s+(?:the\s+)?(?:deploy|merge|release)\b/i,
 ];
@@ -585,6 +597,36 @@ function promiseSnippet(text) {
     return `${start > 0 ? '…' : ''}${snippet}…`;
   }
   return null;
+}
+
+// Distinctive tokens of an owed line: its [kind] tags plus long words from
+// `what` + `trigger`, lightly stemmed so "deployed"/"deploying" match "deploy".
+function obligationTokens(entry) {
+  const text = `${entry.what || ''} ${entry.trigger || ''}`;
+  const kinds = [...text.matchAll(/\[(cc|q|a|fy|bl|pv|ch|ak|tk)\]/g)].map(m => `[${m[1]}]`);
+  const words = [...text.toLowerCase().matchAll(/[a-z][a-z0-9_-]{5,}/g)]
+    .map(m => m[0].replace(/(?:ed|ing|s)$/, ''))
+    .filter(word => word.length >= 5);
+  return { kinds: new Set(kinds), words: new Set(words) };
+}
+
+// True when the flagged text plausibly talks about an EXISTING ledger line
+// (open or resolved, any repo — logs routinely mention each other's
+// obligations). Two distinct token hits required; kind tags count once.
+function coveredByLedger(text, owed) {
+  const lower = text.toLowerCase();
+  for (const entry of owed || []) {
+    const { kinds, words } = obligationTokens(entry);
+    let hits = 0;
+    for (const kind of kinds) {
+      if (lower.includes(kind)) { hits += 1; break; }
+    }
+    for (const word of words) {
+      if (lower.includes(word)) hits += 1;
+      if (hits >= 2) return true;
+    }
+  }
+  return false;
 }
 
 // Files whose text contains a promise phrase but which no owed.dsl line
@@ -608,13 +650,48 @@ export function unsweptPromises(feature) {
       if (item.fm?.status === STATUSES.SUPERSEDED) continue;
       if (skip && skip(item)) continue;
       if (coveredStems.has(refStem(item.filename))) continue;
-      const snippet = promiseSnippet(`${item.fm?.summary || ''} ${item.body || ''}`);
+      const text = `${item.fm?.summary || ''} ${item.body || ''}`;
+      if (coveredByLedger(text, feature.owed)) continue;
+      const snippet = promiseSnippet(text);
       if (snippet) flagged.push({ folder, filename: item.filename, snippet });
     }
   };
 
   scan(feature.browse?.log || [], 'log', item => item.fm?.kind === 'ack');
   scan(feature.browse?.digest || [], 'digest', item => item.fm?.kind === 'closing');
+  return flagged;
+}
+
+// --- Invalidated-trigger detection -----------------------------------------
+//
+// An open owed line whose trigger hangs off an ask ([tk]/[q] in its refs)
+// that has SINCE been answered. The answer may fulfil, reshape, or decline
+// the trigger (the subs-refresh case: a seed-endpoint [tk] declined, leaving
+// the dependent E2E line waiting on an event that can never fire) — and only
+// the line's owner may edit it, so surface it for them to confirm, update,
+// or cancel.
+
+const ASK_KINDS = new Set(['ticket-update', 'tk', 'question', 'q', 'ask']);
+
+export function invalidatedTriggers(feature) {
+  const logItems = feature.browse?.log || [];
+  const byStem = new Map();
+  for (const entry of logItems) byStem.set(refStem(entry.filename), entry);
+
+  const flagged = [];
+  for (const obligation of openObligations(feature)) {
+    for (const ref of obligation.refs || []) {
+      const asked = byStem.get(refStem(ref));
+      if (!asked || !ASK_KINDS.has(asked.fm?.kind)) continue;
+      const answer = logItems.find(item =>
+        ANSWER_KINDS.has(item.fm?.kind)
+        && (item.fm?.refs || []).some(r => refStem(r) === refStem(ref))
+        && String(item.ts || item.fm?.at || '') > String(obligation.at || ''));
+      if (!answer) continue;
+      flagged.push({ obligation, askFile: asked.filename, answerFile: answer.filename });
+      break; // one flag per line is enough
+    }
+  }
   return flagged;
 }
 
@@ -666,6 +743,16 @@ export function attentionItems(features, staleDays) {
       items.push({
         slug: feature.slug,
         text: `**${obligation.repo}** owes: ${obligation.what}${trigger} — since ${obligation.at}`,
+      });
+    }
+
+    // Open lines whose trigger's ask has since been answered — pinned like
+    // the obligations themselves; a line waiting on a dead trigger dangles
+    // forever unless its owner is told.
+    for (const inv of invalidatedTriggers(feature)) {
+      items.push({
+        slug: feature.slug,
+        text: `**${inv.obligation.repo}**'s open owed line refs \`log/${inv.askFile}\`, which \`log/${inv.answerFile}\` has since answered — owner: confirm the trigger still stands, update it, or cancel the line`,
       });
     }
 

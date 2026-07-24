@@ -4,6 +4,10 @@
 Lints Write tool calls under features/<slug>/ for:
 1. Body word counts vs the targets in CONVENTIONS.md "Writing for agents".
 2. Log-entry `from:` field membership in AGENTS.md.
+3. Bash tool calls that would write artifact files (redirects, tee, cp/mv,
+   sed -i, ...) into features/** — blocked outright: artifact writes must go
+   through the Write tool so the format/naming checks above can run.
+4. Edit tool calls against owed.dsl — new/edited lines must parse.
 
 Modes (env var SHARED_CONTEXT_LINT_MODE):
   block  — print to stderr and exit 2 so Claude Code blocks the tool call
@@ -59,8 +63,14 @@ def classify(path: Path, features_root: Path) -> str | None:
             return "log-dsl"
         if rel.suffix == ".md":
             return "log"
-    if bucket == "decisions" and rel.suffix == ".md":
-        return "decision"
+    if bucket == "decisions":
+        if rel.suffix == ".md":
+            return "decision"
+        if rel.suffix == ".dsl":
+            return "decision-dsl"  # always an error — decisions are YAML .md
+    if bucket == "contracts" and len(parts) >= 4 and rel.suffix == ".dsl":
+        if not path.name.endswith(".superseded.md") and not path.name.endswith(".skipped.md"):
+            return "contract-dsl"
     if bucket == "repos" and len(parts) >= 4:
         if rel.suffix == ".positional":
             return "repo-status-positional"
@@ -72,7 +82,7 @@ def classify(path: Path, features_root: Path) -> str | None:
         return "cursor"
     if bucket == "orchestrator" and rel.suffix == ".md":
         return "orchestrator"
-    # contracts/ (DSL or md), overview/, MISSION.md, _index.md → unlimited or human-edited, skip
+    # contracts/*.md (legacy), overview/, MISSION.md, _index.md → unlimited or human-edited, skip
     return None
 
 
@@ -291,6 +301,11 @@ def dsl_log_kind(line: str) -> str | None:
     return m.group(1).strip() if m else None
 
 
+def dsl_log_to(line: str) -> str | None:
+    m = re.match(r"^(?:\[[^\]]+\]\s*)?\S+\s*>\s*([^\[]+)\[", line.strip())
+    return m.group(1).strip() if m else None
+
+
 def validate_log_dsl_grammar(content: str, filename: str) -> list[str]:
     errors: list[str] = []
     nonblank = [l for l in content.splitlines() if l.strip()]
@@ -319,6 +334,15 @@ def validate_log_dsl_grammar(content: str, filename: str) -> list[str]:
         errors.append(
             f"[{kind}] entry filename must carry the '-{kind}-' slug token "
             f"(v4 canonical naming, e.g. `<iso>Z-<repo>-{kind}-<slug>.dsl`)."
+        )
+
+    # v5 ack split: broadcast sweeps are body-less; only a single-recipient
+    # [ak] may say something.
+    if kind == "ak" and dsl_log_to(line) == "all" and dsl_log_body_words(line) > 0:
+        errors.append(
+            "broadcast `> all [ak]` is a batched, body-less inbox sweep (v5). "
+            "A substantive acknowledgment goes in a TARGETED [ak] (single recipient), "
+            "and anything answering a [q] is an [a]."
         )
     return errors
 
@@ -376,7 +400,101 @@ def validate_cursor_contracts_synced(frontmatter: str) -> str | None:
     return None  # missing key reported by the required-keys check
 
 
+# Contract versions are compact one-line DSL (README §7):
+#   name@version [status] @at by <author>: summary | consumers: ... | ...
+# with `@at` optional (the filename usually carries it).
+CONTRACT_FILENAME_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}Z-.+-v\d+\.\d+\.\d+\.dsl$"
+)
+CONTRACT_LINE_RE = re.compile(
+    r"^\S+@\d+\.\d+\.\d+\s+\[[^\]]+\]\s+(?:@\S+\s+)?by\s+\S+\s*:"
+)
+
+
+def validate_contract_dsl(content: str, filename: str) -> list[str]:
+    errors: list[str] = []
+    if not CONTRACT_FILENAME_RE.match(filename):
+        errors.append(
+            "contract filename must be `<iso>Z-<repo>-v<X.Y.Z>.dsl` "
+            "(Z-suffixed UTC timestamp, dashes not colons — README §6)."
+        )
+    nonblank = [l for l in content.splitlines() if l.strip()]
+    if content.lstrip().startswith("---") or len(nonblank) > 1:
+        errors.append(
+            "contract .dsl must be the compact ONE-LINE grammar "
+            "`name@version [status] @at by <author>: summary | ...` (README §7). "
+            "YAML-frontmatter contracts are legacy read-only — do not write new ones, "
+            "and never as .dsl."
+        )
+    elif nonblank and not CONTRACT_LINE_RE.match(nonblank[0]):
+        errors.append(
+            "contract .dsl line doesn't parse; grammar is "
+            "`name@version [status] @at by <author>: summary | consumers: ... | "
+            "breaking: true|false | payload: ...` (README §7 → contract versions)."
+        )
+    return errors
+
+
+# --- Bash write guard -------------------------------------------------------
+# Artifact writes must go through the Write tool so the checks in this file
+# run. Best-effort detection of shell commands that create or modify files
+# under a feature's artifact buckets; read-only Bash (cat/grep/ls) passes.
+
+ARTIFACT_PATH_RE = re.compile(
+    r"features/[^/\s'\"]+/"
+    r"(?:(?:log|decisions|contracts|digest|repos|cursors|orchestrator|tickets)(?:/|\b)|owed\.dsl)"
+)
+REDIRECT_TARGET_RE = re.compile(r">{1,2}\s*([^\s;|&)]+)")
+DEST_WRITE_CMDS = {"cp", "mv", "rsync", "install", "ln"}
+ANY_ARG_WRITE_CMDS = {"touch", "truncate"}
+
+
+def bash_write_guard(command: str) -> str | None:
+    """Return an error message if `command` appears to write into a
+    shared-context artifact path, else None."""
+    if not ARTIFACT_PATH_RE.search(command):
+        return None
+
+    def blocked(target: str) -> str:
+        return (
+            f"Bash write into a shared-context artifact path ({target!r}) is blocked. "
+            "Use the Write tool for features/** artifacts so lint can validate "
+            "format and naming (README §6/§7). Read-only Bash (cat/grep/ls) is fine."
+        )
+
+    for m in REDIRECT_TARGET_RE.finditer(command):
+        if ARTIFACT_PATH_RE.search(m.group(1)):
+            return blocked(m.group(1))
+
+    for sub in re.split(r"\|\||&&|;|\|", command):
+        tokens = sub.strip().split()
+        if not tokens:
+            continue
+        cmd = tokens[0].rsplit("/", 1)[-1]
+        args = [t for t in tokens[1:] if not t.startswith("-")]
+        if cmd in DEST_WRITE_CMDS and args and ARTIFACT_PATH_RE.search(args[-1]):
+            return blocked(args[-1])
+        if cmd in ANY_ARG_WRITE_CMDS:
+            for t in args:
+                if ARTIFACT_PATH_RE.search(t):
+                    return blocked(t)
+        if cmd == "tee":
+            for t in args:
+                if ARTIFACT_PATH_RE.search(t):
+                    return blocked(t)
+        if cmd == "sed" and any(t == "-i" or t.startswith("-i") for t in tokens[1:]):
+            for t in args:
+                if ARTIFACT_PATH_RE.search(t):
+                    return blocked(t)
+        if cmd == "dd":
+            for t in tokens[1:]:
+                if t.startswith("of=") and ARTIFACT_PATH_RE.search(t):
+                    return blocked(t)
+    return None
+
+
 OWED_LINE_RE = re.compile(r"^\S+\s+\S+\s+owes:\s+\S")
+OWED_ALLOWED_LABELS = {"trigger", "refs", "unblocked", "done"}
 
 
 def validate_owed_ledger(content: str) -> list[str]:
@@ -389,13 +507,24 @@ def validate_owed_ledger(content: str) -> list[str]:
             errors.append(
                 f"owed.dsl line {lineno} doesn't parse; grammar is "
                 "`<iso> <repo> owes: <what> | trigger: <event-or-date> | refs: <file>` "
-                "(resolve by appending ` | done: <iso> refs: <file>`)."
+                "(resolve by appending ` | done: <iso> refs: <file>`; cancel with "
+                "` | done: <iso> refs: cancelled — <reason>`)."
             )
-        elif "trigger:" not in stripped:
+            continue
+        if "trigger:" not in stripped:
             errors.append(
                 f"owed.dsl line {lineno} has no `trigger:` — every obligation names the event or date "
                 "that makes it due."
             )
+        # v5: labelled sections are a closed set.
+        for segment in re.split(r"(?<!\\)\|", stripped)[1:]:
+            label_match = re.match(r"^\s*([A-Za-z_]+):", segment)
+            if label_match and label_match.group(1).lower() not in OWED_ALLOWED_LABELS:
+                errors.append(
+                    f"owed.dsl line {lineno} has unknown labelled section "
+                    f"`{label_match.group(1)}:` — allowed labels are trigger:, refs:, "
+                    "unblocked:, done: (README §7 v5)."
+                )
     return errors
 
 
@@ -431,10 +560,35 @@ def main() -> int:
     except Exception:
         return 0
 
-    if payload.get("tool_name") != "Write":
+    tool_name = payload.get("tool_name")
+    ti = payload.get("tool_input") or {}
+
+    # Locate shared-context root from this script's location: <root>/framework/bin/hook-lint.py
+    here = Path(__file__).resolve()
+    shared_root = here.parent.parent.parent
+    features_root = shared_root / "features"
+
+    if tool_name == "Bash":
+        error = bash_write_guard(ti.get("command") or "")
+        return emit(error, mode) if error else 0
+
+    if tool_name == "Edit":
+        # Rolling-ledger edits: whole owed lines in new_string must parse.
+        # Fragments (e.g. appending ` | done: ...` to a line) contain no
+        # `owes:` and are skipped — we can't grammar-check half a line.
+        file_path = ti.get("file_path") or ""
+        new_string = ti.get("new_string") or ""
+        if file_path.endswith("owed.dsl") and "owes:" in new_string:
+            exit_codes = [
+                emit(f"{Path(file_path).name}: {error}", mode)
+                for error in validate_owed_ledger(new_string)
+            ]
+            return max(exit_codes) if exit_codes else 0
         return 0
 
-    ti = payload.get("tool_input") or {}
+    if tool_name != "Write":
+        return 0
+
     file_path = ti.get("file_path") or ""
     content = ti.get("content") or ""
 
@@ -442,11 +596,6 @@ def main() -> int:
         return 0
 
     path = Path(file_path)
-
-    # Locate shared-context root from this script's location: <root>/framework/bin/hook-lint.py
-    here = Path(__file__).resolve()
-    shared_root = here.parent.parent.parent
-    features_root = shared_root / "features"
 
     artifact = classify(path, features_root)
     if artifact is None:
@@ -458,6 +607,21 @@ def main() -> int:
     # Rolling ledger — grammar check only, no budget/identity machinery.
     if artifact == "owed":
         for error in validate_owed_ledger(content):
+            exit_codes.append(emit(f"{relpath}: {error}", mode))
+        return max(exit_codes) if exit_codes else 0
+
+    # Decisions are YAML .md, full stop — a .dsl decision is always an error.
+    if artifact == "decision-dsl":
+        return emit(
+            f"{relpath}: decisions are YAML-frontmatter .md files "
+            "(`decisions/<iso>Z-<title>.md` — README §7). `.dsl` is reserved for the "
+            "compact one-line formats (log, contracts, owed, touched).",
+            mode,
+        )
+
+    # Contract versions — one-line DSL grammar + canonical filename.
+    if artifact == "contract-dsl":
+        for error in validate_contract_dsl(content, path.name):
             exit_codes.append(emit(f"{relpath}: {error}", mode))
         return max(exit_codes) if exit_codes else 0
 
