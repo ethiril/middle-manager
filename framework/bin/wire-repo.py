@@ -106,9 +106,12 @@ def patch_settings_local(repo_dir: Path, identity: str) -> bool:
     allow = permissions.setdefault("allow", [])
     permissions.setdefault("deny", [])
 
+    # `Edit(path)` is the only file-permission form the harness matches; it
+    # covers every file-editing tool (Write, Edit, NotebookEdit). A
+    # `Write(path)` rule is silently ignored and warned about at startup.
     needed_perms = [
         f"Read({SHARED_CONTEXT_ROOT}/**)",
-        f"Write({SHARED_CONTEXT_ROOT}/features/**)",
+        f"Edit({SHARED_CONTEXT_ROOT}/features/**)",
     ]
     for pattern in needed_perms:
         if has_broader_perm(allow, pattern):
