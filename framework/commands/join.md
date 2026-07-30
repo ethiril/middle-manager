@@ -18,7 +18,7 @@ Join feature **$ARGUMENTS** — announce your repo's presence and write your fir
 1. Top-level `shared_context_root` in `~/.claude/settings.json` (written by `framework/bin/setup-claude.sh` on `apply`/`force`). This is the normal path.
 2. Fallback for fresh clones: your repo's `CLAUDE.md` *"Cross-repo coordination lives at …"* line.
 
-**Permissions live globally now.** The shared-context bundle (`Read`, `Write`, `Edit`, `Bash(node …/render-dashboard.mjs)`, `Bash(date -u *)`) is managed by `setup-claude.sh` in `~/.claude/settings.json` — do **not** add these to per-repo `.claude/settings.local.json`. If you hit permission prompts for any of those during this session, the bundle isn't enrolled on this machine yet; tell the user to run `framework/bin/setup-claude.sh` and choose `apply`.
+**Permissions live globally now.** The shared-context bundle (`Read`, `Write`, `Edit`, `Bash(node …/build-index.mjs*)`, `Bash(node …/render-dashboard.mjs)`, `Bash(date -u *)`) is managed by `setup-claude.sh` in `~/.claude/settings.json` — do **not** add these to per-repo `.claude/settings.local.json`. If you hit permission prompts for any of those during this session, the bundle isn't enrolled on this machine yet; tell the user to run `framework/bin/setup-claude.sh` and choose `apply`.
 
 **Framework version marker** — this is per-checkout state. Open `.claude/settings.local.json` in your CWD and set top-level field `"shared_context_framework_version": 5`. Tells future `/resume` and `/catch-up` sessions in this checkout that you've absorbed README §7 at v5, so they can skip re-reading it. Bump the value when README §7 declares a new `FRAMEWORK_VERSION`.
 
@@ -130,7 +130,15 @@ last_decision_read: null
 
 Body: one short line — e.g. "joined; nothing pending yet." or "joined; answered N inbound [q]s."
 
-### 7. Confirm
+### 7. Build the index (always, last)
+
+```bash
+node framework/bin/build-index.mjs $ARGUMENTS
+```
+
+Puts your join and any `[a]` into `_index.md`, which is how other repos' next `/resume` sees them. Zero tokens. Not the dashboard.
+
+### 8. Confirm
 
 One sentence: which paths you wrote (positional, join announcement, any `[a]`/`[ak]` files, cursor), and the next concrete step (usually `/resume $ARGUMENTS` to process any inbound asks once other repos see your join announcement).
 

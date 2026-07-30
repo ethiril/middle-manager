@@ -9,8 +9,9 @@ Performs four edits, in order, against an already-checked-out repo:
 
   1. <repo>/.claude/settings.local.json
        permissions.allow + hooks (PreToolUse Write|Edit|Bash → hook-lint.sh;
-       PostToolUse Write|Edit → hook-render.sh; SessionEnd →
-       hook-session-cursor.sh) + identity marker + framework version marker.
+       PostToolUse Write|Edit → hook-render.sh, skipped when setup-claude.sh
+       already registered it globally; SessionEnd → hook-session-cursor.sh)
+       + identity marker + framework version marker.
   2. <repo>/CLAUDE.md
        Appends a one-line pointer at "Cross-repo coordination lives at …"
        if not already present. Creates the file if it doesn't exist.
@@ -95,6 +96,27 @@ def has_broader_perm(allow_list: list[str], pattern: str) -> bool:
     return "*" in allow_list
 
 
+def hook_registered_globally(command: str) -> bool:
+    """Is `command` already a PostToolUse hook in the user's global settings?"""
+    global_settings = Path.home() / ".claude" / "settings.json"
+    if not global_settings.is_file():
+        return False
+    try:
+        data = json.loads(global_settings.read_text() or "{}")
+    except json.JSONDecodeError:
+        return False
+    entries = data.get("hooks", {}).get("PostToolUse", [])
+    if not isinstance(entries, list):
+        return False
+    return any(
+        hook.get("command") == command
+        for entry in entries
+        if isinstance(entry, dict)
+        for hook in entry.get("hooks", [])
+        if isinstance(hook, dict)
+    )
+
+
 def patch_settings_local(repo_dir: Path, identity: str) -> bool:
     """Update permissions, hooks, identity, and version marker. Returns True if mutated."""
     settings_path = repo_dir / ".claude" / "settings.local.json"
@@ -137,7 +159,14 @@ def patch_settings_local(repo_dir: Path, identity: str) -> bool:
     else:
         info("PreToolUse(Write|Edit|Bash) → hook-lint.sh already wired")
 
-    if upsert_hook(hooks, "PostToolUse", matcher="Write|Edit", command=render_cmd):
+    # The index-rebuild hook. `setup-claude.sh` registers it globally in
+    # ~/.claude/settings.json, which covers every repo including this one — so
+    # wiring it here as well would just run the build twice per write. Only add
+    # it when the global registration is absent (older machine, or a setup that
+    # skipped step 1). An existing local entry is left alone either way.
+    if hook_registered_globally(render_cmd):
+        info("PostToolUse → hook-render.sh covered globally (~/.claude/settings.json); not duplicating")
+    elif upsert_hook(hooks, "PostToolUse", matcher="Write|Edit", command=render_cmd):
         info("added PostToolUse(Write|Edit) → hook-render.sh")
         mutated = True
     else:

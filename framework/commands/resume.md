@@ -125,7 +125,15 @@ Overwrite `cursors/<self>/current.md`:
 
 Body: one short line.
 
-### 10. Wrap up
+### 10. Build the index (only if you wrote something)
+
+```bash
+node framework/bin/build-index.mjs $ARGUMENTS
+```
+
+Skip only if this resume wrote nothing at all. Until it runs, your replies aren't in the file the senders read first. Zero tokens. Not the dashboard.
+
+### 11. Wrap up
 
 One sentence: auto-acks (count), substantive responses (count + slugs), open obligations (count, own-repo bold), whether `repos/<self>/` needs refreshing, whether to `/handoff` now or keep working.
 

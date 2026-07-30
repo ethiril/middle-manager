@@ -11,8 +11,9 @@ Agent protocol: [`README.md`](./README.md). This file covers Mission Control onl
 | Writer                                            | Owns                                                                                            |
 |---------------------------------------------------|-------------------------------------------------------------------------------------------------|
 | Repo agents (listed in [`AGENTS.md`](../AGENTS.md)) | Raw events: `log/`, `repos/<self>/`, `contracts/`, `decisions/`, `digest/`.                     |
-| Orchestrator (CWD = shared-context repo root)      | Per-feature `orchestrator/<timestamp>-orchestrator.md` snapshots. May edit `MISSION.md` only for scope amendments. |
-| Render script (`bin/render-dashboard.mjs`)         | `dashboard.html`. Pure aggregation, no LLM.                                                     |
+| Orchestrator (an identity, not a session — repo agents wear the hat for a single snapshot write) | Per-feature `orchestrator/<timestamp>-orchestrator.md` snapshots. May edit `MISSION.md` only for scope amendments. |
+| Index builder (`bin/build-index.mjs`)              | `features/<slug>/_index.md` + `globals/<id>/_index.md`. Pure aggregation, no LLM. **Required** — every command that writes state runs it. |
+| Render script (`bin/render-dashboard.mjs`)         | `dashboard.html` + doc pages. Pure aggregation, no LLM. **Optional** — `/dashboard`, on human request only. |
 | Humans                                             | `MISSION.md` at feature creation; amendments on scope change.                                   |
 
 ---
@@ -35,13 +36,15 @@ Both artifacts are conflict-free by construction: `MISSION.md` is near-static; `
 
 ## How the orchestrator runs
 
-Two layers, see [`orchestrator/brief.md`](./orchestrator/brief.md) for the agent role.
+Three layers, see [`orchestrator/brief.md`](./orchestrator/brief.md) for the agent role.
 
-**Layer 1 — render hook (cheap, automatic).** `PostToolUse` on `Write|Edit` in each repo's `.claude/settings.local.json` runs [`bin/hook-render.sh`](./bin/hook-render.sh). Filters to writes under `shared-context/features/` and calls [`bin/render-dashboard.mjs`](./bin/render-dashboard.mjs). `dashboard.html` is always current with raw state.
+**Layer 1 — the index (cheap, mandatory).** Every command that writes feature state ends with [`bin/build-index.mjs <slug>`](./bin/build-index.mjs), which rewrites `_index.md` from raw state. A `PostToolUse` hook on `Write|Edit` — [`bin/hook-render.sh`](./bin/hook-render.sh), registered globally by `setup-claude.sh` — does the same for writes made outside a command. No LLM, no HTML. The index is the agent read path, so it must never lag behind the files it indexes.
 
-**Layer 2 — orchestrator agent (`/refresh`, human-triggered).** Snapshots under `features/<slug>/orchestrator/` are written when a human runs `/refresh <slug>` from any agent session. Reads [`orchestrator/brief.md`](./orchestrator/brief.md), writes one snapshot, runs the render. No automatic invocation by default — keeps the human in the loop on synthesis, surfaces tight yes/no decisions (MISSION amendments, retired-decision tombstones) before they're written.
+**Layer 2 — snapshots (warm by default, cold on demand).** A snapshot is synthesis, so it costs a model. `/handoff` and `/pivot` each write a **delta** snapshot as their last content write, from state the agent already holds — cheap, and it keeps the checkpoint level with the feature. `/close-project` writes a full one, since a closing snapshot is where a reader lands long after the fact. `/refresh <slug>` is the cold path: a full ~8k-token read and re-synthesis, for when a feature has outrun its checkpoint or when decisions need putting to the human (it's the only snapshot path that asks).
 
-**Opt-in headless mode.** Add [`bin/hook-orchestrate.sh`](./bin/hook-orchestrate.sh) as a second `PostToolUse` entry to auto-refresh on every digest write via `claude -p`. Unattended — no `AskUserQuestion` available.
+**Layer 3 — the dashboard (optional, human-triggered).** `/dashboard` runs [`bin/render-dashboard.mjs`](./bin/render-dashboard.mjs) and rebuilds `dashboard.html`. Nothing agent-side reads it; agents are told not to run it unattended.
+
+**Opt-in headless mode.** Add [`bin/hook-orchestrate.sh`](./bin/hook-orchestrate.sh) as a second `PostToolUse` entry to auto-snapshot on every digest write via `claude -p`. Unattended — no `AskUserQuestion` available. Largely redundant now that `/handoff` writes its own snapshot; useful only where digests get written outside `/handoff`.
 
 ---
 
@@ -54,7 +57,10 @@ author: orchestrator
 at: 2026-05-15T14:30:00Z
 covers_since: 2026-05-13T09-00-00-orchestrator.md     # prior snapshot, or null
 status: on-track | at-risk | blocked | blocked-on-human | done | paused
-trigger: manual | digest-hook | bootstrap
+trigger: handoff | pivot | close | manual | digest-hook | bootstrap
+        # handoff | pivot = delta written in-flight by that command (the common case)
+        # close           = full snapshot; the terminal one a later reader lands on
+        # manual          = a deliberate /refresh re-synthesis from cold
 trigger_digest: digest/2026-05-15T14-23-00-backend.md # only when trigger == digest-hook
 summary: One sentence (≤ 30 words) — headline of the snapshot. Required.
 # Delta mode (omit on a full snapshot):
@@ -111,7 +117,7 @@ Use when the previous snapshot is < 1h old AND only acks/cursors/inbox chatter h
 |-----------|-------------------------------------------|----------------------------------------------------|
 | Audience  | The next agent                            | The human (and Quick-resume agents as a checkpoint)|
 | Style     | Structured, dense, refs-heavy             | Prose, narrative, plain language                   |
-| Cadence   | Session end or every ~10 log entries      | `/refresh` (manual) + bootstrap + opt-in digest hook |
+| Cadence   | Session end or every ~10 log entries      | End of `/handoff`, `/pivot`, `/close-project`; `/refresh` for a cold rebuild |
 | Coverage  | Everything an agent needs to resume work  | What the human needs to stay aligned               |
 
 A snapshot may reference the latest digest by filename; otherwise stands alone.
@@ -140,7 +146,7 @@ Use `/bootstrap <slug>` from any agent session in a participating repo. The slas
 4. Writes the founding repo's first positional status under `repos/<self>/`.
 5. Drops a `[fy]` announcement DSL log entry so other repos can discover the feature.
 6. Writes a minimal first orchestrator snapshot inline (the founding agent temporarily wears the orchestrator hat for this single write).
-7. Runs `node framework/bin/render-dashboard.mjs` so the dashboard reflects the new feature immediately.
+7. Runs `node framework/bin/build-index.mjs <slug>` so `_index.md` exists before any other repo runs `/join`. The dashboard isn't rendered — that's `/dashboard`, when the human asks.
 
 After bootstrap, other repos run `/join <slug>` once each to announce their presence, then everyone switches to `/resume <slug>` for ongoing work.
 

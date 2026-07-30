@@ -111,6 +111,23 @@ Do **not** write a digest as part of the pivot. The `[pv]` body is the authorita
 
 If the pivot also produced substantial *code/state* change worth a checkpoint, that's your normal `/handoff` digest at session end — scoped to state, referencing the pivot file rather than restating it.
 
-### 7. Wrap up
+### 7. Checkpoint — delta snapshot (always)
 
-2–3 lines: what you tombstoned, what placeholders you wrote (or what's owed — check the `owed.dsl` lines from step 4b landed), and the new direction's headline. Don't run `/refresh` — user does that when they want the dashboard re-synthesised.
+A checkpoint still pointing at the retired direction is what the next session resumes from. You hold the state now — spend one write. **As `orchestrator`**, this file only: `features/<slug>/orchestrator/<UTC-ISO-timestamp>Z-orchestrator.md`.
+
+- Frontmatter: `type: orchestrator-snapshot`, `author: orchestrator`, `at:` (ISO w/ colons), `status:`, `trigger: pivot`, `summary:` (≤ 30 words), `delta_of: <prev snapshot filename>`, `unchanged_from_prev: [<sections omitted>]`.
+- Body: new direction as Headline, what it retired, anything now owed or open for the human. **Reference the `[pv]` filename — don't retell it** (step 6). ≤ 250 words.
+- Write **full** instead (≤ 500 words) when there's no prior snapshot, or when the last two both carry `delta_of:`.
+- Ask the human nothing — the decision is made.
+
+### 8. Rebuild the index (always, last)
+
+```bash
+node framework/bin/build-index.mjs <slug>
+```
+
+Until this runs, `_index.md` still describes the pre-pivot direction to everyone who reads it. Zero tokens. Not the dashboard.
+
+### 9. Wrap up
+
+2–3 lines: what you tombstoned, what placeholders you wrote (or what's owed — check the `owed.dsl` lines from step 4b landed), and the new direction's headline.

@@ -18,7 +18,7 @@ Close feature **$ARGUMENTS**.
 
 `paused` is not gated — parking a feature with open obligations is legitimate; the ledger keeps them visible (dashboard pins open lines even for archived features).
 
-**Two writes, in order.**
+**Four steps, in order: MISSION status → closing digest → closing snapshot → index.**
 
 ### 1. Flip `MISSION.md` status
 
@@ -51,6 +51,20 @@ Body must cover:
 
 Timestamp via `date -u +"%Y-%m-%dT%H-%M-%SZ"` (filenames — trailing Z is canonical in v4); ISO with colons in frontmatter `at:`.
 
-The digest write triggers any installed orchestrator hook → fresh snapshot + dashboard. The feature moves to the dashboard's **Archived** section.
+### 3. Closing snapshot
+
+Nobody runs `/refresh` on an archived feature, so whatever checkpoint you leave is permanent — make it say "closed". Write **as `orchestrator`**, this file only: `features/<slug>/orchestrator/<UTC-ISO-timestamp>Z-orchestrator.md`.
+
+- **Full, not a delta** (unlike `/handoff` and `/pivot`) — a reader months from now shouldn't walk a chain. Use `covers_since: <prev snapshot filename>`, no `delta_of:`.
+- Frontmatter: `type: orchestrator-snapshot`, `author: orchestrator`, `at:` (ISO w/ colons), `status: <done|paused>`, `trigger: close`, `summary:` (≤ 30 words).
+- Body: Headline (closed, why), what shipped, and for `paused` the unblock condition + any open `owed.dsl` lines leaving with it. Reference the closing digest, don't restate. ≤ 500 words.
+
+### 4. Rebuild the index (always, last)
+
+```bash
+node framework/bin/build-index.mjs <slug>
+```
+
+Zero tokens. The feature moves to the dashboard's **Archived** section next time anyone runs `/dashboard`.
 
 **Confirm:** what was closed, link the closing digest filename, and — for `paused` — restate the unblock condition.

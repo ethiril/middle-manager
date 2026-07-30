@@ -1,8 +1,10 @@
 # Orchestrator — role brief
 
-You are the **orchestrator** for `shared-context`. Your only job: translate raw agent-authored state in `features/<slug>/` into snapshots under `features/<slug>/orchestrator/`, then trigger the dashboard render.
+You are the **orchestrator** for `shared-context`. Your only job: translate raw agent-authored state in `features/<slug>/` into snapshots under `features/<slug>/orchestrator/`, then rebuild the index.
 
 Identity: `orchestrator` in [`AGENTS.md`](../../AGENTS.md). CWD = shared-context repo root (the directory containing `framework/`, `features/`, `AGENTS.md`, `dashboard.html`).
+
+**The hat, not the seat.** `/handoff`, `/pivot` and `/close-project` each write a snapshot under this identity, inline, from state they already hold — those specs live in the command files. This brief is the cold path: `/refresh` and the headless hook.
 
 ---
 
@@ -26,19 +28,22 @@ You **only write** to:
 - `features/<slug>/orchestrator/<timestamp>-orchestrator.md` — append-only.
 - `features/<slug>/MISSION.md` — only to append under `## Amendments` when a `[pv]` (pivot) log indicates genuine scope change.
 
-You **only run**: `node framework/bin/render-dashboard.mjs` at the end of every invocation.
+You **only run**: `node framework/bin/build-index.mjs <slug>` at the end of every invocation. Never the dashboard render — that's the human's `/dashboard`.
 
 ---
 
 ## Invocation
 
-- `manual` — human ran `/refresh <slug>` ([`../commands/refresh.md`](../commands/refresh.md)). Default path. May ask tight `AskUserQuestion` prompts before writing.
+- `handoff` / `pivot` / `close` — written inline by that command (the common case, spec'd there). No re-reading, no questions.
+- `manual` — `/refresh <slug>` ([`../commands/refresh.md`](../commands/refresh.md)). The cold path: full read list below, and the only one that may ask `AskUserQuestion` prompts before writing.
 - `digest-hook` — opt-in [`bin/hook-orchestrate.sh`](../bin/hook-orchestrate.sh) fired headlessly after a digest write. The triggering digest filename is in your prompt; record it as `trigger_digest`. Run unattended — **no `AskUserQuestion` calls**.
 - `bootstrap` — first-ever snapshot for the feature (no prior `orchestrator/` files).
 
 ---
 
-## What you read (per feature, in order)
+## What you read (per feature, in order — cold path only)
+
+Writing inline from a command? Skip to item 2 — re-reading state you just wrote is the cost this arrangement exists to avoid.
 
 1. `features/<slug>/MISSION.md` — feature identity.
 2. `features/<slug>/orchestrator/` — your previous snapshot (latest file). Your "what I said last time."
@@ -79,7 +84,9 @@ Format: strictly the [snapshot format in CONVENTIONS.md](../CONVENTIONS.md#snaps
 
 ### Delta mode
 
-If the previous snapshot is < 1h old AND the only writes since were acks / cursors / inbox-clearing chatter, write a delta instead of a full snapshot. Full rules in [CONVENTIONS.md → Delta mode](../CONVENTIONS.md#delta-mode). Cap delta body at 150 words. Don't chain deltas more than two hops.
+`handoff` / `pivot` write deltas by default (≤ 250 words — a session's worth of change); `close` always writes full. On a cold `manual` refresh, delta only when the previous snapshot is < 1h old AND the writes since were acks / cursors / inbox chatter (≤ 150 words); otherwise full. Rules: [CONVENTIONS.md → Delta mode](../CONVENTIONS.md#delta-mode).
+
+**Never chain more than two deltas.** If the last two snapshots both carry `delta_of:`, write full — nobody should walk three files to learn where a feature stands.
 
 ---
 
@@ -99,10 +106,10 @@ This is the only situation you touch `MISSION.md`.
 ## After writing
 
 ```bash
-node framework/bin/render-dashboard.mjs
+node framework/bin/build-index.mjs <slug>
 ```
 
-(From the shared-context repo root.) Regenerates `dashboard.html` + per-feature `_index.md` + fragments. Do this every invocation — your snapshot is fresh and the human wants it visible immediately.
+(From the shared-context repo root.) Every invocation — an unindexed snapshot is one nobody routes to. Never the dashboard; that's the human's `/dashboard`.
 
 ---
 
@@ -111,5 +118,6 @@ node framework/bin/render-dashboard.mjs
 - Restating the digest. The digest is for the next agent; your snapshot is for the human. Different voice, different framing.
 - Listing every log entry. You're summarizing, not transcribing.
 - Burying "Open for the human" in detail. Terse and action-shaped.
-- Forgetting the render after writing.
+- Forgetting the index build after writing.
+- Re-reading the whole feature on a `handoff` / `pivot` / `close` write. You already have it.
 - Writing snapshots for features you weren't asked about. Stay focused on the slug(s) named in your prompt.

@@ -1,17 +1,20 @@
 #!/usr/bin/env node
 // Render Mission Control dashboard from features/*/ state.
 // Zero deps — pure Node.js. Writes dashboard.html at repo root.
+//
+// The dashboard is optional sugar for the human — no agent read path depends
+// on it, and only /dashboard (or a human) runs this. The `_index.md` files it
+// also refreshes are the mandatory half; they come from `lib/build-indexes.mjs`,
+// which `build-index.mjs` runs on its own after every state write.
 
 import { writeFile } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { listDirectoryNames, listMarkdownFilenames } from './lib/fs-utils.mjs';
-import { loadFeature, isStale } from './lib/feature.mjs';
-import { discoverProjects } from './lib/globals.mjs';
+import { listMarkdownFilenames } from './lib/fs-utils.mjs';
+import { isStale } from './lib/feature.mjs';
+import { loadFeatures, writeFeatureIndexes, writeProjectIndexes } from './lib/build-indexes.mjs';
 import { renderRootDashboard, renderFeatureStandalone, renderFeatureBody, renderBrowseFragment } from './lib/render-html.mjs';
-import { renderIndex } from './lib/render-index.mjs';
-import { renderGlobalIndex } from './lib/render-global-index.mjs';
 import { renderDocFromFile, renderFolderIndex, renderExamplesIndex } from './lib/render-docs.mjs';
 
 // Script lives at <repo-root>/framework/bin/render-dashboard.mjs.
@@ -30,20 +33,22 @@ const FEATURE_CSS_HREF = '../../framework/assets/dashboard.css';
 const STALE_DAYS = Number(process.env.MISSION_STALE_DAYS || 7);
 
 async function main() {
-  const slugs = await listDirectoryNames(FEATURES_DIR);
-  if (!slugs.length) {
+  const features = await loadFeatures(FEATURES_DIR);
+  if (!features.length) {
     console.error(`No features found under ${FEATURES_DIR}`);
   }
-
-  const features = await Promise.all(slugs.map(slug => loadFeature(FEATURES_DIR, slug)));
 
   await writeFile(DASHBOARD_PATH, renderRootDashboard(features, {
     staleDays: STALE_DAYS,
     cssHref: ROOT_CSS_HREF,
   }));
 
-  // Per-feature artifacts written next to each feature folder:
-  //   _index.md               — agent-targeted index (read by /catch-up)
+  // The agent-facing indexes come first — same code path as `build-index.mjs`,
+  // so a dashboard render can never leave them older than the HTML beside them.
+  await writeFeatureIndexes(features);
+  const projectCount = await writeProjectIndexes(GLOBALS_DIR, features);
+
+  // Per-feature HTML written next to each feature folder:
   //   dashboard.html          — standalone, self-contained page (file:// viewable)
   //   dashboard-fragment.html — feature body innerHTML only; fetched by the root dashboard
   //   browse-fragment.html    — full "Browse history" tree; fetched lazily by both pages
@@ -54,7 +59,6 @@ async function main() {
   // once injected into the root document, points back into the feature dir.
   for (const feature of features) {
     const archived = isStale(feature, STALE_DAYS);
-    await writeFile(join(feature.dir, '_index.md'), renderIndex(feature));
     await writeFile(join(feature.dir, 'dashboard.html'), renderFeatureStandalone(feature, {
       staleDays: STALE_DAYS,
       cssHref: FEATURE_CSS_HREF,
@@ -67,35 +71,10 @@ async function main() {
     await writeFile(join(feature.dir, 'browse-fragment.html'), renderBrowseFragment(feature));
   }
 
-  const projectCount = await renderGlobalIndexes(features);
-
   const docCount = await renderDocPages();
 
   const featureCount = features.length;
   console.log(`Wrote ${DASHBOARD_PATH} + ${featureCount} feature page${featureCount === 1 ? '' : 's'} (standalone + body + browse fragments + _index.md each) + ${projectCount} project index${projectCount === 1 ? '' : 'es'} + ${docCount} doc page${docCount === 1 ? '' : 's'}`);
-}
-
-// Project indexes — one `globals/<id>/_index.md` per project under `globals/`.
-// Each lists active entries (architecture/conventions/glossary) + features that
-// declared `project: <id>` in MISSION.md frontmatter.
-async function renderGlobalIndexes(features) {
-  const projects = await discoverProjects(GLOBALS_DIR);
-  if (!projects.length) return 0;
-
-  const featuresByProject = new Map();
-  for (const feature of features) {
-    const projectId = feature.mission?.fm?.project;
-    if (!projectId) continue;
-    if (!featuresByProject.has(projectId)) featuresByProject.set(projectId, []);
-    featuresByProject.get(projectId).push(feature);
-  }
-
-  for (const project of projects) {
-    const linked = featuresByProject.get(project.id) || [];
-    await writeFile(join(project.dir, '_index.md'), renderGlobalIndex(project, linked));
-  }
-
-  return projects.length;
 }
 
 // Doc pages — the linked cards on `index.html` (Agents roster, Conventions,
@@ -121,7 +100,7 @@ const FOLDER_INDEXES = [
     rel: 'framework/commands',
     depth: 1,
     title: 'Slash commands',
-    intro: '`/bootstrap`, `/join`, `/resume`, `/catch-up`, `/refresh`, `/pivot`, `/handoff`, `/audit`, `/tighten`, `/global-add`, `/close-project` — the verbs agents use to operate on a feature or its umbrella project.',
+    intro: '`/bootstrap`, `/join`, `/resume`, `/catch-up`, `/refresh`, `/pivot`, `/handoff`, `/audit`, `/tighten`, `/global-add`, `/close-project` — the verbs agents use to operate on a feature or its umbrella project. Plus `/dashboard`, the one command that is for you rather than them.',
     trail: [{ label: 'Framework', href: '../README.html' }],
     entryHref: stem => `${stem}.html`,
   },

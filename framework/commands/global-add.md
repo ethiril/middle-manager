@@ -68,19 +68,19 @@ created_by: <your-repo>
 
 Use the canonical timestamp format: `date -u +"%Y-%m-%dT%H:%M:%SZ"`. The `created_by:` field is your repo identity (from `AGENTS.md`, not `orchestrator`).
 
-### 5. Render
-
-```bash
-node framework/bin/render-dashboard.mjs
-```
-
-Regenerates `globals/<project>/_index.md` so the new entry shows up immediately.
-
-### 6. Optional: log it on a feature
+### 5. Optional: log it on a feature
 
 If this entry was prompted by work on a specific feature, drop a one-line `[fy]` log entry on that feature pointing at the new global. Path: `features/<slug>/log/<UTC-ISO-timestamp>Z-<your-repo>-fy-globalref-<slug>.dsl`. Body: `Added globals/<project>/<category>/<slug>.md — <one-line why it matters here>`.
 
 Skip if the entry stands alone.
+
+### 6. Build the index (always, last)
+
+```bash
+node framework/bin/build-index.mjs            # or: build-index.mjs <feature-slug> if you did step 5
+```
+
+Regenerates `globals/<project>/_index.md`. An entry missing from the index may as well not exist — agents never bulk-load the category folders. Zero tokens. Not the dashboard.
 
 ### 7. Confirm
 
