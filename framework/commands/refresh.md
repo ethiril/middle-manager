@@ -1,11 +1,18 @@
 ---
-description: Refresh Mission Control — write a fresh orchestrator snapshot + dashboard + index
+description: Re-synthesise a feature's orchestrator snapshot from cold — full read of the feature's state
 argument-hint: <feature-slug>
 ---
 
-Refresh Mission Control for feature **$ARGUMENTS**.
+Re-synthesise the orchestrator snapshot for feature **$ARGUMENTS**.
 
-`/refresh` is the **primary way snapshots get written** — no hook fires automatically by default. Run after a digest, before a check-in with the human, when direction has shifted, or when the dashboard feels stale. Runs in-session, so you can ask tight yes/no questions before writing.
+**This is the cold-start path, not the routine one.** `/handoff`, `/pivot` and `/close-project` each write a delta snapshot from state they already hold — that's where most snapshots come from, and it costs them one extra write. `/refresh` pays the full ~8k-token read instead, so run it only when that's what you actually need:
+
+- You're picking a feature up cold and `_index.md` banners the snapshot as stale (its derived-state block lists the gap).
+- Direction shifted across several sessions and the last delta chain no longer adds up.
+- You're about to check in with the human and want the synthesised view current.
+- There are decisions pending that need the human — this is the only snapshot path that stops to ask (step 4).
+
+It does **not** touch the dashboard. That's `/dashboard`, and it's optional.
 
 ### 1. Adopt orchestrator role
 
@@ -65,13 +72,13 @@ If a pivot fundamentally changes Goal or Scope, also edit those sections — min
 
 **"Open for the human"**: include inline `first_raised:` date if carried over from a prior snapshot (`<item> — first raised 2026-05-15`). Drop resolved items.
 
-### 7. Render
+### 7. Rebuild the index (always, last)
 
 ```bash
-node framework/bin/render-dashboard.mjs
+node framework/bin/build-index.mjs $ARGUMENTS
 ```
 
-Run from shared-context root. Regenerates `dashboard.html` and per-feature `_index.md`.
+From the shared-context root. Makes the snapshot you just wrote the checkpoint the next agent sees. Zero tokens. Not the dashboard — that's `/dashboard`.
 
 ### 8. Confirm
 
@@ -79,5 +86,6 @@ One sentence each: which file you wrote, what (if anything) was newly surfaced, 
 
 ## Notes
 
-- Refresh writes are cheap — especially in delta mode. If in doubt after a digest or major log, refresh. The human reads `dashboard.html` between sessions.
+- Delta mode is the main efficiency lever — a snapshot that only states what changed is a few hundred tokens.
 - Repo-session invocation is fine — CWD doesn't matter, only that writes go to the right paths. Switch identity to `orchestrator` for `/refresh`, then back.
+- If you find yourself running `/refresh` right after your own `/handoff`, something's off: `/handoff` already wrote the delta snapshot. Check the snapshot list before paying for a cold read.

@@ -9,7 +9,7 @@ Handoff on feature **$ARGUMENTS** before `/clear` or session end. Protocol: `fra
 
 **Format note (see README §7):** Digest and cursor stay YAML+body — no DSL writes in this command. But the **count** in step 1 spans both DSL entries (`log/*.dsl`) and legacy `log/*.md`.
 
-**Three steps, in order: digest → obligation sweep → cursor.**
+**Steps, in order: digest → obligation sweep → cursor → idle positional → checkpoint → index.**
 
 ### 1. Digest (conditional)
 
@@ -44,7 +44,7 @@ at: <ISO with colons>
 
 Default reads skip tombstoned digests; `/audit` still sees everything. Never tombstone another repo's digest, and never tombstone a `kind: closing` digest.
 
-Digest does **not** auto-render the dashboard. Run `/refresh $ARGUMENTS` if you want the synthesised view.
+If you wrote a digest, step 5 turns it into a checkpoint. If you skipped it, skip step 5 too.
 
 ### 2. Obligation sweep (always, before the cursor write)
 
@@ -85,4 +85,22 @@ If you've finished your work on this feature but the whole feature isn't closing
 
 Skip this step if you're mid-work and just clearing context — your existing positional already reflects in-progress state.
 
-**Confirm** what you wrote and what you'd resume with. If you skipped the digest, say so explicitly.
+### 5. Checkpoint — delta snapshot (only if step 1 wrote a digest)
+
+One extra write now, from state you already hold, instead of the next session paying a cold `/refresh` (~8k) to recover it. Write **as `orchestrator`** — this file only. Path: `features/$ARGUMENTS/orchestrator/<UTC-ISO-timestamp>Z-orchestrator.md`.
+
+- Frontmatter: `type: orchestrator-snapshot`, `author: orchestrator`, `at:` (ISO w/ colons), `status:`, `trigger: handoff`, `summary:` (≤ 30 words), `delta_of: <prev snapshot filename>`, `unchanged_from_prev: [<sections omitted>]`.
+- Body: **only what moved** — Headline, What shipped, your repo's row, Open for the human. ≤ 250 words (CONVENTIONS).
+- Write **full** instead (≤ 500 words) when there's no prior snapshot, or when the last two both carry `delta_of:` — never a third delta in a row.
+- **Ask the human nothing.** Park decisions under "Open for the human"; `/refresh` surfaces them.
+- You're one repo: don't synthesise others beyond their latest digests and positionals.
+
+### 6. Rebuild the index (always, last)
+
+```bash
+node framework/bin/build-index.mjs $ARGUMENTS
+```
+
+`_index.md` is the first thing the next session reads; it must include what you just wrote. Zero tokens. Not the dashboard.
+
+**Confirm** what you wrote and what you'd resume with. If you skipped the digest (and so the snapshot), say so explicitly.

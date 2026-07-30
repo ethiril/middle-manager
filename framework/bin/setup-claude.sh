@@ -273,9 +273,18 @@ build_shared_context_permission_patterns() {
     "Read($shared_context_root/**)" \
     "Edit($shared_context_root/features/**)" \
     "Edit($shared_context_root/globals/**)" \
+    "Bash(node $shared_context_root/framework/bin/build-index.mjs*)" \
     "Bash(node $shared_context_root/framework/bin/render-dashboard.mjs)" \
     "Bash(date -u *)" \
     "Bash(shasum *)"
+}
+
+# The index-rebuild hook. Every skill that writes feature state already ends
+# with `build-index.mjs`; this PostToolUse hook is the safety net for writes
+# that happen outside a skill, so `_index.md` can never go stale. Cheap and
+# index-only — it does not touch the dashboard.
+build_shared_context_hook_command() {
+  printf '%s\n' "$shared_context_root/framework/bin/hook-render.sh"
 }
 
 # Add any missing pattern from the bundle into permissions.allow in
@@ -412,6 +421,110 @@ PY
   printf '%s/%s' "$set_count" "$total"
 }
 
+# Whether the index hook is already registered under hooks.PostToolUse.
+# Matches on the command path alone, ignoring the matcher — a repo that wired
+# it by hand with a different matcher still counts as enrolled.
+shared_context_hook_state() {
+  local cmd
+  cmd="$(build_shared_context_hook_command)"
+
+  if [[ ! -f "$claude_settings_file" ]]; then
+    printf 'missing'
+    return
+  fi
+
+  if command -v jq >/dev/null 2>&1; then
+    if jq -e --arg cmd "$cmd" \
+      'any(.hooks.PostToolUse[]?.hooks[]?; .command == $cmd)' \
+      "$claude_settings_file" >/dev/null 2>&1; then
+      printf 'installed'
+    else
+      printf 'missing'
+    fi
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 - "$claude_settings_file" "$cmd" <<'PY'
+import json, sys
+path, cmd = sys.argv[1], sys.argv[2]
+try:
+    with open(path) as f:
+        data = json.load(f)
+    entries = data.get("hooks", {}).get("PostToolUse", [])
+    found = any(h.get("command") == cmd for e in entries for h in e.get("hooks", []))
+except Exception:
+    found = False
+print("installed" if found else "missing")
+PY
+  else
+    printf 'unknown'
+  fi
+}
+
+# Register the index hook in the global settings file, once. Never removes or
+# rewrites an existing PostToolUse entry.
+write_global_shared_context_hooks() {
+  local cmd matcher state tmp_file
+  cmd="$(build_shared_context_hook_command)"
+  matcher="Write|Edit"
+  state="$(shared_context_hook_state)"
+
+  if [[ "$state" == "installed" ]]; then
+    printf "  %s%-7s%s %s%s%s\n" \
+      "$color_dim" "skip" "$color_reset" \
+      "$color_dim" "PostToolUse hook -> $cmd" "$color_reset"
+    return
+  fi
+
+  mkdir -p -- "$(dirname -- "$claude_settings_file")"
+
+  if command -v jq >/dev/null 2>&1; then
+    tmp_file="$(mktemp)"
+    if [[ -f "$claude_settings_file" ]]; then
+      jq --arg cmd "$cmd" --arg matcher "$matcher" '
+        .hooks //= {}
+        | .hooks.PostToolUse //= []
+        | .hooks.PostToolUse += [{matcher: $matcher, hooks: [{type: "command", command: $cmd}]}]
+      ' "$claude_settings_file" > "$tmp_file"
+    else
+      jq -n --arg cmd "$cmd" --arg matcher "$matcher" \
+        '{hooks: {PostToolUse: [{matcher: $matcher, hooks: [{type: "command", command: $cmd}]}]}}' > "$tmp_file"
+    fi
+    mv "$tmp_file" "$claude_settings_file"
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 - "$claude_settings_file" "$cmd" "$matcher" <<'PY'
+import json, sys
+path, cmd, matcher = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    with open(path) as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        data = {}
+except Exception:
+    data = {}
+hooks = data.setdefault("hooks", {})
+if not isinstance(hooks, dict):
+    hooks = {}
+    data["hooks"] = hooks
+entries = hooks.setdefault("PostToolUse", [])
+if not isinstance(entries, list):
+    entries = []
+    hooks["PostToolUse"] = entries
+entries.append({"matcher": matcher, "hooks": [{"type": "command", "command": cmd}]})
+with open(path, "w") as f:
+    json.dump(data, f, indent=2)
+    f.write("\n")
+PY
+  else
+    printf "  %s%-7s%s %s%s%s\n" \
+      "$color_red" "blocked" "$color_reset" \
+      "$color_dim" "(neither jq nor python3 available; add the PostToolUse hook by hand)" "$color_reset"
+    return
+  fi
+
+  printf "  %s%-7s%s %s%s%s\n" \
+    "$color_green" "add" "$color_reset" \
+    "$color_cyan" "PostToolUse $matcher -> $cmd" "$color_reset"
+}
+
 print_horizontal_rule() {
   printf '%s──────────────────────────────────────────────────────────%s\n' \
     "$color_dim" "$color_reset"
@@ -461,6 +574,12 @@ print_status_summary() {
   else
     echo "  ${color_yellow}shared-context perms${color_reset} ${color_dim}${perm_state} enrolled (apply will add the missing ones)${color_reset}"
   fi
+
+  case "$(shared_context_hook_state)" in
+    installed) echo "  ${color_green}index hook${color_reset} ${color_dim}PostToolUse -> hook-render.sh registered${color_reset}" ;;
+    missing)   echo "  ${color_yellow}index hook${color_reset} ${color_dim}not registered (apply will add the PostToolUse hook)${color_reset}" ;;
+    *)         echo "  ${color_yellow}index hook${color_reset} ${color_dim}unknown (neither jq nor python3 available)${color_reset}" ;;
+  esac
 }
 
 # Menu data, shared by print_menu (full, with descriptions) and
@@ -683,6 +802,7 @@ apply_changes_to_destination() {
 
   write_global_shared_context_root
   write_global_shared_context_permissions
+  write_global_shared_context_hooks
 
   echo
   echo "${color_bold}Applied ${color_green}${applied_count}${color_reset}${color_bold} change(s).${color_reset}"
