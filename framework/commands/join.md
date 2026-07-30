@@ -1,13 +1,15 @@
 ---
 description: Join an existing shared-context feature as a new repo
-argument-hint: <feature-slug>
+argument-hint: <feature-slug> [--as <identity>]
 ---
 
 Join feature **$ARGUMENTS** — announce your repo's presence and write your first status.
 
-`/join` is for a repo that **didn't bootstrap** the feature but is now participating. Run it **once per repo per feature.** After that, use `/resume` to continue work.
+`/join` is for a participant that **didn't bootstrap** the feature but is now taking part. Run it **once per identity per feature** — in a repo hosting several identities, each one joins separately. After that, use `/resume` to continue work.
 
-**Once-per-session (skip if already loaded):** `framework/README.md` (especially §7 — artefact formats), `AGENTS.md` → identify yourself from CWD.
+**Arguments.** `$ARGUMENTS` is `<slug> [--as <identity>]`. The first token is the feature slug, so every `features/$ARGUMENTS/` path below means `features/<slug>/`. An `--as <identity>` tail overrides identity resolution for this session.
+
+**Once-per-session (skip if already loaded):** `framework/README.md` (especially §7 — artefact formats), `AGENTS.md` → identify yourself (README §1 resolution order: settings marker, then `--as`, then CWD row).
 
 ### 0. Resolve root + framework version marker (one-time per repo)
 
@@ -18,15 +20,17 @@ Join feature **$ARGUMENTS** — announce your repo's presence and write your fir
 
 **Permissions live globally now.** The shared-context bundle (`Read`, `Write`, `Edit`, `Bash(node …/render-dashboard.mjs)`, `Bash(date -u *)`) is managed by `setup-claude.sh` in `~/.claude/settings.json` — do **not** add these to per-repo `.claude/settings.local.json`. If you hit permission prompts for any of those during this session, the bundle isn't enrolled on this machine yet; tell the user to run `framework/bin/setup-claude.sh` and choose `apply`.
 
-**Framework version marker** — this is per-repo state. Open `.claude/settings.local.json` in your CWD and set top-level field `"shared_context_framework_version": 5`. Tells future `/resume` and `/catch-up` sessions in this repo that you've absorbed README §7 at v5, so they can skip re-reading it. Bump the value when README §7 declares a new `FRAMEWORK_VERSION`.
+**Framework version marker** — this is per-checkout state. Open `.claude/settings.local.json` in your CWD and set top-level field `"shared_context_framework_version": 5`. Tells future `/resume` and `/catch-up` sessions in this checkout that you've absorbed README §7 at v5, so they can skip re-reading it. Bump the value when README §7 declares a new `FRAMEWORK_VERSION`.
 
 Idempotent: skip if the marker is already at the current value. If the file doesn't exist, create it with `{"shared_context_framework_version": 5}`.
+
+**Identity marker** — set `"shared_context_identity": "<your-identity>"` in the same file whenever you resolved identity from `--as` rather than from a CWD row. It makes the choice stick, so the next session in this checkout resolves at step 1 instead of being told again. `wire-repo.sh` writes it when a checkout is wired with an identity.
 
 ### 1. Hard-check: not already joined
 
 Look at `features/$ARGUMENTS/repos/<your-repo>/`. **If any file exists there, refuse and stop** — output: `"Already joined; run /resume $ARGUMENTS instead (or /catch-up if you've been away)."` Do **not** write.
 
-If the directory is empty or missing, proceed.
+If the directory is empty or missing, proceed. The check is on **your identity**, not your repo: a sibling identity in the same repo having joined says nothing about you.
 
 ### 1b. Upgrade a light feature
 

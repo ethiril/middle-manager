@@ -1,13 +1,15 @@
 ---
 description: Bootstrap a new shared-context feature folder (4-phase workshop)
-argument-hint: <feature-slug> [--light]
+argument-hint: <feature-slug> [--light] [--as <identity>]
 ---
 
 Bootstrap new feature **$ARGUMENTS** as a *workshop*: scaffold instantly, then walk the human through intake → scope-out → planning. Each phase commits to `MISSION.md` so a `/clear` mid-workshop doesn't lose progress.
 
+**Arguments.** `$ARGUMENTS` is `<slug> [--light] [--as <identity>]`. The first token is the feature slug, so every `features/$ARGUMENTS/` path below means `features/<slug>/`. Flags may come in either order; `--as <identity>` overrides identity resolution for this session (README §1).
+
 **Format note (see README §7, v5):** `log/`, `repos/`, `contracts/` use compact formats; filename timestamps carry the `Z` suffix (`date -u +"%Y-%m-%dT%H-%M-%SZ"`). Everything else (MISSION, decisions, digest, orchestrator, cursor) is YAML+body.
 
-**Light mode** (`--light` flag, or auto-selected at wrap-up when `## Repos involved` lists exactly one repo): single-repo features skip the multi-repo ceremony — no positional, no orchestrator snapshot, no join announcement. The retro measured ~5:1 boilerplate-to-content for single-repo features under the full scaffold. A later `/join` upgrades a light feature to the full scaffold.
+**Light mode** (`--light` flag, or auto-selected at wrap-up when `## Repos involved` lists exactly one **participating identity** — count identities, not repos, since several may share one): single-participant features skip the multi-repo ceremony — no positional, no orchestrator snapshot, no join announcement. The retro measured ~5:1 boilerplate-to-content for single-repo features under the full scaffold. A later `/join` upgrades a light feature to the full scaffold.
 
 ### Hard rules
 

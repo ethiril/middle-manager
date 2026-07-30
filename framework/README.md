@@ -8,9 +8,20 @@ Multi-repo coordination via timestamped, append-only files under `features/<slug
 
 ## 1. Identify yourself
 
-Open [`AGENTS.md`](../AGENTS.md). Find the row whose CWD matches yours — that row's kebab-case `Repo identity` is your `<repo>` value in every filename and `from:` / `author:` field. If no row matches, stop and ask the human to add one. Don't invent an identity.
+Your identity is the kebab-case `<repo>` value in every filename and `from:` / `author:` field. Resolve it in order, first hit wins:
 
-CWD = shared-context repo root: identity depends on **work mode** — `orchestrator` for synthesis passes (read [`orchestrator/brief.md`](./orchestrator/brief.md) instead of continuing here), `framework` for framework-maintenance work.
+1. **`shared_context_identity`** in the CWD's `.claude/settings.local.json` — per checkout, so a repo hosting several identities resolves without guessing.
+2. **`--as <identity>`** passed on the slash command.
+3. **The [`AGENTS.md`](../AGENTS.md) row whose CWD matches yours** — the only step a single-identity repo needs.
+
+The resolved identity must be listed in `AGENTS.md`; lint refuses a `from:` that isn't. If it's missing, stop and ask the human to add the row. Don't invent an identity, and don't fall back to a path match when step 1 or 2 named one the roster doesn't carry.
+
+**One CWD may host several identities**, separated by **work mode** rather than directory:
+
+- shared-context repo root — `orchestrator` for synthesis passes (read [`orchestrator/brief.md`](./orchestrator/brief.md) instead of continuing here), `framework` for framework-maintenance work.
+- a repo whose collaborating units are modules — one identity per module. Each owns its `repos/<self>/` and `cursors/<self>/` and coordinates through `log/` exactly as separate repos do.
+
+**One identity per working tree; one agent per working tree.** Distinct identities don't stop two agents in one checkout racing on the branch and the files. Give each concurrently active identity a worktree (`git worktree add ../<repo>-<identity> <branch>`) carrying its own `shared_context_identity`. A fresh worktree has no `.claude/` when the repo gitignores it — wire it before writing: `framework/bin/wire-repo.sh <worktree-path> <identity>`.
 
 ---
 
