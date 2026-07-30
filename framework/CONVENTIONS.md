@@ -169,18 +169,22 @@ Files under `log/`, `digest/`, `decisions/`, `contracts/`, `repos/<self>/`, `cur
 
 ### Lint enforcement
 
-`bin/hook-lint.sh` runs as `PreToolUse` on `Write`. Default mode: **block** (exit 2 — Claude Code surfaces the message as a system reminder so the agent re-plans). Set `SHARED_CONTEXT_LINT_MODE=warn` to downgrade to stderr warnings that let the write proceed.
+`bin/hook-lint.sh` runs as `PreToolUse` on `Write|Edit|Bash`. Default mode: **block** (exit 2 — Claude Code surfaces the message as a system reminder so the agent re-plans). Set `SHARED_CONTEXT_LINT_MODE=warn` to downgrade to stderr warnings that let the write proceed.
 
 What the lint checks:
 
+- **Bash artifact-write guard (v5)** — shell commands that would write into `features/**` artifact paths (redirects, `tee`, `cp`/`mv`, `sed -i`, `touch`, `dd of=`) are blocked outright: artifact writes go through the Write tool so the checks below can run. Read-only Bash passes.
 - **Body word budgets** (table above) for every supported artefact type.
 - **Log `from:` identity** is listed in `AGENTS.md` (both DSL and legacy md log entries).
 - **Positional repo-status schema** — every `.positional` file must have exactly 9 `|`-separated fields, and its first field (the `repo:`) must match the `<repo>` segment of its path. Catches "wrote into another repo's `repos/<them>/`" and missing-pipe parse errors before the dashboard silently drops the row.
 - **Cursor frontmatter shape** — `cursors/<repo>/current.md` must declare all required keys (`type`, `repo`, `at`, `last_checkpoint_read`, `last_log_read`, `last_pivot_read`, `contracts_synced`, `last_decision_read`); null values are fine for the `last_*` keys, but `contracts_synced` must be a **map** — `{}` when empty, else `api: filename` lines (never a list). The `repo:` value must match the path segment.
 - **Canonical filenames (v4)** — timestamped artefacts start with a Z-suffixed UTC stamp (`YYYY-MM-DDTHH-MM-SSZ-`); kind-coded log slugs use the kind code (`-ak-`, `-pv-`; `-ack-`/`-pivot-` rejected) and must match the inline `[kind]` tag.
 - **Single log grammar (v4)** — a log `.dsl` file is exactly one `from > to [kind] @at: …` line; multi-line `ev:/at:/fr:/to:` block forms are rejected.
+- **Ack split (v5)** — a broadcast `> all [ak]` sweep must be body-less; only a targeted single-recipient `[ak]` may carry a body.
 - **Digest frontmatter (v4)** — `author:` (or legacy `repo:`) and `summary:` required; `summary:` single-line only (no `>` block scalars).
-- **Obligation ledger** — each `owed.dsl` line parses as `<iso> <repo> owes: … | trigger: … | refs: …` and names a `trigger:`.
+- **Decisions are `.md` (v5)** — a `.dsl` file under `decisions/` is always rejected; `.dsl` is reserved for the compact one-line formats.
+- **Contract versions (v5)** — `contracts/<api>/*.dsl` must be the one-line grammar (`name@version [status] … by <author>: …`) with a canonical `<iso>Z-<repo>-v<X.Y.Z>.dsl` filename; YAML-in-`.dsl` is rejected.
+- **Obligation ledger** — each `owed.dsl` line parses as `<iso> <repo> owes: … | trigger: … | refs: …` and names a `trigger:`; labelled sections are the closed set `trigger:`/`refs:`/`unblocked:`/`done:` (v5). Whole-line `Edit`s to `owed.dsl` are checked too.
 
 **Opt-out for genuinely oversize artifacts** (e.g. an RFC-shaped `ask`): make the first non-blank body line, immediately after the frontmatter:
 

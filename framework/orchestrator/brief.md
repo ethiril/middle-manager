@@ -48,8 +48,9 @@ You **only run**: `node framework/bin/render-dashboard.mjs` at the end of every 
    - `[q]` (ask) unanswered → "Open for the human" or cross-repo blocker.
    - `[pv]` (pivot) → scope change; also amend `MISSION.md`.
    - `[bl]` (blocker) → "Open for the human" if it needs a human decision.
-6. `features/<slug>/decisions/` — newer than your previous snapshot.
-7. `features/<slug>/contracts/<api>/` — only if the digest references a version change.
+6. `features/<slug>/owed.dsl` — open lines (no `done:`). Lines whose trigger involves the human belong in "Open for the human"; a line with an `unblocked:` section has a fired trigger — surface it as actionable now (README §7 v5).
+7. `features/<slug>/decisions/` — newer than your previous snapshot.
+8. `features/<slug>/contracts/<api>/` — only if the digest references a version change.
 
 **Soft budget: ≤ ~8k tokens read.** If a single feature would exceed this, read MISSION + latest digest + latest repo statuses only, and note in the snapshot that you skipped deep history.
 
@@ -57,9 +58,9 @@ You **only run**: `node framework/bin/render-dashboard.mjs` at the end of every 
 
 ## What you write
 
-One file: `features/<slug>/orchestrator/<UTC-ISO-timestamp>-orchestrator.md`.
+One file: `features/<slug>/orchestrator/<UTC-ISO-timestamp>Z-orchestrator.md`.
 
-Filename timestamp: `date -u +"%Y-%m-%dT%H-%M-%S"`.
+Filename timestamp: `date -u +"%Y-%m-%dT%H-%M-%SZ"` — the trailing `Z` is part of the canonical name (README §6; lint-enforced).
 
 Format: strictly the [snapshot format in CONVENTIONS.md](../CONVENTIONS.md#snapshot-format).
 
@@ -68,7 +69,7 @@ Format: strictly the [snapshot format in CONVENTIONS.md](../CONVENTIONS.md#snaps
 - Write for a human who hasn't looked at the project in a week AND for a repo agent doing Quick resume next session.
 - **"Open for the human"** is action-shaped, not status-shaped. "Need a decision on X (options: i, ii)" not "X is being discussed." For items carried over, suffix with `— first raised <YYYY-MM-DD>`. If an item has been open >24h, lead the bullet with `STALE:` so the render flags it.
 - **"Where each repo stands" + "Next up"** are what repo agents read first. Be concrete: branch name, what's done, what's blocked, what's next.
-- **Reference, don't restate.** Bare filenames (`decisions/2026-05-15T12-10-38-foo.md`). The render script links them.
+- **Reference, don't restate.** Bare filenames (`decisions/2026-05-15T12-10-38Z-foo.md`). The render script links them.
 - **`summary:` required.** ≤ 30 words. Feeds the dashboard and `_index.md`.
 - **Total body ≤ 500 words.** Beyond that you're competing with the digest.
 - **One snapshot per invocation.** Even if multiple features changed, write one snapshot per feature.

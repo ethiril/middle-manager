@@ -36,7 +36,7 @@ There are twelve commands in total: two for setup, five for daily work, three si
 
 ### Set up
 - `/bootstrap <slug> [--light]` — founding repo. Scaffolds the feature, drops a `[fy]` announcement, writes the first snapshot. `--light` (or auto for single-repo features) skips the multi-repo ceremony; a later `/join` upgrades it.
-- `/join <slug>` — every other repo, once. Writes the repo's first positional + `[fy]`. Safe to re-run (redirects to `/resume`).
+- `/join <slug> [--as <identity>]` — every other repo, once. Writes the repo's first positional + `[fy]`. Safe to re-run (redirects to `/resume`). `--as` picks the identity when the repo hosts several.
 
 ### Work (every session)
 - `/resume <slug>` — first message. Clears the inbox; surfaces asks, blockers, contract changes, and open `owed.dsl` obligations.
@@ -128,10 +128,10 @@ Items needing your attention pin to the top. Several sources feed them:
 
 - The **orchestrator snapshot's "Open for the human"** section — rich prose, refreshed whenever you run `/refresh <slug>`.
 - The **per-repo positional `blocked_on`** field — terse, and it surfaces the moment a repo writes a positional with a non-empty blocker, so no `/refresh` is needed. Blockers prefixed `human:` mean only you can clear them; they pin to the top and never age out.
-- **Open `owed.dsl` obligations** — writes a repo promised for later (a follow-up notification, a contract bump gated on a deploy) that haven't happened yet. `/close-project done` refuses while any are open.
-- **Lifecycle flags** — a feature still `active` with no writes for 14+ days gets a "close or pause?" nag; a repo whose cursor predates the latest pivot gets a "working from a pre-pivot brief" warning.
+- **Open `owed.dsl` obligations** — writes a repo promised for later (a follow-up notification, a contract bump gated on a deploy) that haven't happened yet. Lines whose trigger has already fired are badged **TRIGGER FIRED — actionable now**. `/close-project done` refuses while any are open; a dead promise gets cancelled in place (`done: … refs: cancelled — <reason>`).
+- **Lifecycle flags** — a feature still `active` with no writes for 14+ days gets a "close or pause?" nag; a repo whose cursor predates the latest pivot gets a "working from a pre-pivot brief" warning; an open obligation whose underlying ask was later answered (e.g. declined) gets an "owed-line trigger answered" flag so it can't dangle forever.
 
-If a feature's snapshot has been overtaken by newer writes, the feature page shows a **stale-snapshot banner** and a mechanically derived current state (latest per-repo positions, digests, unanswered questions) — trust that over the old snapshot prose, and run `/refresh` when you want the narrative rebuilt.
+If a feature's snapshot has been overtaken by newer writes, the feature page shows a **stale-snapshot banner** (with a count of writes since) and a mechanically derived current state (latest per-repo positions, digests, unanswered questions) — trust that over the old snapshot prose. Past 10 writes, agents are instructed to run `/refresh` themselves before resuming; run it manually whenever you want the narrative rebuilt sooner.
 
 Per-feature pages live alongside the main view, and the latest orchestrator snapshot under each feature is what you would skim if you've been away for a while.
 
@@ -161,7 +161,7 @@ There are two hooks to add. Paste the block below as a sibling of the existing `
 "hooks": {
   "PreToolUse": [
     {
-      "matcher": "Write",
+      "matcher": "Write|Edit|Bash",
       "hooks": [
         { "type": "command", "command": "<SHARED_CONTEXT_ROOT>/framework/bin/hook-lint.sh" }
       ]
@@ -178,7 +178,7 @@ There are two hooks to add. Paste the block below as a sibling of the existing `
 }
 ```
 
-- `hook-lint.sh` validates new files under `features/<slug>/`: word budgets, canonical filenames, format grammar, identity roster. It **blocks** violating writes by default (the agent sees why and re-plans); set `SHARED_CONTEXT_LINT_MODE=warn` to downgrade to stderr warnings.
+- `hook-lint.sh` validates new files under `features/<slug>/`: word budgets, canonical filenames, format grammar, identity roster. It also blocks shell writes into artifact paths (redirects, `tee`, `cp`, `sed -i`, … — agents must use the Write tool so lint can run) and grammar-checks `owed.dsl` edits. It **blocks** violations by default (the agent sees why and re-plans); set `SHARED_CONTEXT_LINT_MODE=warn` to downgrade to stderr warnings.
 - `hook-render.sh` regenerates `dashboard.html` from raw state. It's pure aggregation with no LLM cost.
 
 Three more hooks are worth knowing about:
@@ -197,6 +197,8 @@ One line:
 
 Append a row with the repo's identity (lowercase kebab), its absolute CWD, and a one-line role. Until a repo is listed there its agent has no identity in the system and can't write valid filenames.
 
+A repo whose collaborating units are modules gets a row per module instead, all sharing its CWD. Those agents can't resolve identity from a path, so each checkout's `.claude/settings.local.json` carries `"shared_context_identity": "<module>"` — `wire-repo.sh` writes it when you pass an identity.
+
 ---
 
 ## Working tips
@@ -206,7 +208,8 @@ Append a row with the repo's identity (lowercase kebab), its absolute CWD, and a
 - **`/clear` between features, not within them.** Within a feature the cursor and digest carry continuity for you.
 - **Use `blocked_on` to make waits visible.** When a repo finishes its part but the rest isn't done, write a new positional with `current_goal: idle — waiting on <X>` and a `blocked_on` row. The dashboard pins it under "Needs your attention" automatically. See `framework/CONVENTIONS.md` → "Signalling I'm done with my part."
 - **Confirm the checkpoint after `/clear` + `/resume`.** Ask the agent *"tell me which snapshot you read and which contract versions you're synced against"* and you'll catch stale-state bugs in 5 seconds.
-- **One agent per repo at a time.** Cross-repo parallelism is the point, but multiple agents inside the same repo will race on `repos/<self>/`.
+- **A repo whose units are modules can hold several identities.** Add a row per module to `AGENTS.md` and set `shared_context_identity` in each checkout's `.claude/settings.local.json`; the agent reads that instead of matching a path. Size the modules so a handful are live at once — too coarse and one identity owns most of the repo, which is the context problem you were splitting to avoid.
+- **One agent per working tree at a time.** Cross-repo parallelism is the point, but two agents in one checkout race on the branch and the files even when their identities differ. Give each concurrently active identity its own `git worktree` and wire it with `wire-repo.sh <worktree-path> <identity>`.
 - **Don't hand-edit anything under `features/<slug>/`.** Append-only is structurally enforced for agents but not for humans, and breaking it desyncs everyone.
 
 ---

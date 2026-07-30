@@ -1,9 +1,11 @@
 ---
 description: Resume work on a shared-context feature — load state, clear inbox, continue
-argument-hint: <feature-slug>
+argument-hint: <feature-slug> [--as <identity>]
 ---
 
 Resume on feature **$ARGUMENTS**. Light state-load → apply pivots → pull inbox → respond.
+
+**Arguments.** `$ARGUMENTS` is `<slug> [--as <identity>]`. The first token is the feature slug, so every `features/$ARGUMENTS/` path below means `features/<slug>/`. An `--as <identity>` tail overrides identity resolution for this session.
 
 **Use `/catch-up` instead** if you've been away long enough that you need a deep read (decisions, contracts, full `_index.md`). `/resume` is the light-touch default.
 
@@ -13,7 +15,7 @@ Resume on feature **$ARGUMENTS**. Light state-load → apply pivots → pull inb
 - **Never write into another repo's `repos/<them>/`.** Use a `log/` entry with `to: [<them>]`.
 - **Never write into `overview/`.** Deprecated; MISSION.md + amendments is the single source of feature identity.
 
-**Once-per-session (skip if loaded):** `framework/README.md`, `AGENTS.md` → identify yourself from CWD.
+**Once-per-session (skip if loaded):** `framework/README.md`, `AGENTS.md` → identify yourself (README §1 resolution order: settings marker, then `--as`, then CWD row).
 
 **Format-protocol skip rule:** Check `shared_context_framework_version` in your repo's `<CWD>/.claude/settings.local.json` (**not** `~/.claude/settings.local.json`). If it equals **5** (current — declared at README §7's `FRAMEWORK_VERSION`), use the format note below and skip re-reading §7. If missing/lower, read §7 in full, then bump the field. If higher, your slash command is out of date — flag to user.
 

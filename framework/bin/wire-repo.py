@@ -10,7 +10,7 @@ Performs four edits, in order, against an already-checked-out repo:
   1. <repo>/.claude/settings.local.json
        permissions.allow + hooks (PreToolUse Write|Edit|Bash → hook-lint.sh;
        PostToolUse Write|Edit → hook-render.sh; SessionEnd →
-       hook-session-cursor.sh) + framework version marker.
+       hook-session-cursor.sh) + identity marker + framework version marker.
   2. <repo>/CLAUDE.md
        Appends a one-line pointer at "Cross-repo coordination lives at …"
        if not already present. Creates the file if it doesn't exist.
@@ -20,12 +20,18 @@ Performs four edits, in order, against an already-checked-out repo:
 Run from anywhere; the shared-context root is derived from this script's
 location. Pass the repo CWD as an absolute path.
 
+The CWD may be a git worktree rather than the primary checkout: that is how one
+repo hosts several identities at once, one per worktree. Wire each separately —
+the identity marker is per checkout, and a fresh worktree starts with no
+.claude/ directory at all when the repo gitignores it.
+
 Usage:
   wire-repo.py <repo-cwd> <identity> [<one-line role>]
 
 Examples:
   wire-repo.py /Users/me/MSN/app-gateway app-gateway "Flutter-facing BFF"
   wire-repo.py "$(pwd)" my-service "Owns thing X"
+  wire-repo.py /Users/me/MSN/monorepo-billing billing "Owns the billing module"
 
 Exit codes:
   0  success (something was changed, or all four already in sync)
@@ -89,8 +95,8 @@ def has_broader_perm(allow_list: list[str], pattern: str) -> bool:
     return "*" in allow_list
 
 
-def patch_settings_local(repo_dir: Path) -> bool:
-    """Update permissions, hooks, and version marker. Returns True if mutated."""
+def patch_settings_local(repo_dir: Path, identity: str) -> bool:
+    """Update permissions, hooks, identity, and version marker. Returns True if mutated."""
     settings_path = repo_dir / ".claude" / "settings.local.json"
     data = load_json(settings_path)
     mutated = False
@@ -143,6 +149,21 @@ def patch_settings_local(repo_dir: Path) -> bool:
         mutated = True
     else:
         info("SessionEnd → hook-session-cursor.sh already wired")
+
+    # ---- identity marker ----
+    # Per checkout, so a repo hosting several identities — one per module, one
+    # per worktree — resolves without matching a path it shares with the others.
+    # Overwritten on re-run: the last identity this checkout was wired as wins.
+    if data.get("shared_context_identity") == identity:
+        info(f"identity marker already = {identity}")
+    else:
+        previous = data.get("shared_context_identity")
+        data["shared_context_identity"] = identity
+        info(
+            f"set shared_context_identity = {identity}"
+            + (f" (was {previous})" if previous else "")
+        )
+        mutated = True
 
     # ---- framework version marker ----
     if data.get("shared_context_framework_version") == FRAMEWORK_VERSION:
@@ -307,8 +328,8 @@ def main(argv: list[str]) -> int:
     print(f"  role:      {role}")
     print(f"  root:      {SHARED_CONTEXT_ROOT}")
 
-    step("1. .claude/settings.local.json (permissions + hooks + version marker)")
-    patch_settings_local(repo_cwd)
+    step("1. .claude/settings.local.json (permissions + hooks + identity + version marker)")
+    patch_settings_local(repo_cwd, identity)
 
     step("2. CLAUDE.md (cross-repo pointer)")
     patch_claude_md(repo_cwd)

@@ -56,7 +56,11 @@ For **each** promise found, require a matching open line in `features/$ARGUMENTS
 <iso-with-colons> <your-repo> owes: <what, ≤ 20 words> | trigger: <event-or-date> | refs: <the log/digest file that made the promise>
 ```
 
-Also check your existing open lines in `owed.dsl`: anything you fulfilled this session gets ` | done: <iso> refs: <fulfilling-file>` appended to its line (edit in place, own lines only).
+Also check your existing open lines in `owed.dsl` (edit in place, own lines only):
+
+- Fulfilled this session → append ` | done: <iso> refs: <fulfilling-file>`.
+- Trigger fired but the write is still pending (deploy landed, you ran out of session) → append ` | unblocked: <iso> refs: <evidence-file>` so the line surfaces as actionable-now (v5).
+- Trigger died this session (the ask it depended on was declined, direction changed) → cancel: ` | done: <iso> refs: cancelled — <reason>`. Same move when the index flags one of your lines as "owed-line trigger answered".
 
 A promise that lives only in prose is a dropped write next session — the ledger is what `/resume` re-surfaces and `/close-project` blocks on.
 
