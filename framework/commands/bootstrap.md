@@ -190,7 +190,7 @@ These are the questions `/join` will surface and answer in joining repos. If the
 
 Only runs after phase 4 has produced a complete MISSION.md and the user has confirmed they're ready.
 
-**Pick the mode now.** `--light` was passed, or `## Repos involved` lists exactly one repo → **light mode**: skip W1–W3 entirely (no positional, no announcement, no snapshot — there's nobody to announce to and the digest is the checkpoint). Run W4 + W5. Tell the user the feature is light and that a later `/join` upgrades it. Otherwise continue with the full wrap-up:
+**Pick the mode now.** `--light` was passed, or `## Repos involved` lists exactly one participating identity → **light mode**: skip W1–W3 entirely (no positional, no announcement, no snapshot — there's nobody to announce to and the digest is the checkpoint). Run W4 + W5. Tell the user the feature is light and that a later `/join` upgrades it. Otherwise continue with the full wrap-up:
 
 ### W1. First positional status (full mode)
 
