@@ -13,9 +13,7 @@ Handoff on feature **$ARGUMENTS** before `/clear` or session end. Protocol: `fra
 
 ### 1. Digest (conditional)
 
-Count log entries newer than the latest `digest/<file>.md` (or all logs if no digest). Sum across formats:
-- `.dsl` files in `features/$ARGUMENTS/log/` whose filename timestamp (or `@at:`) is after the digest's `at:`.
-- Files matching `features/$ARGUMENTS/log/*.md` whose frontmatter `at:` (or filename timestamp) is after the digest's `at:`.
+Count log entries newer than the latest `digest/<file>.md` — both `log/*.dsl` and legacy `log/*.md`, comparing filename timestamp or `at:` against the digest's `at:`.
 
 | logs since last digest | action |
 |---|---|
@@ -29,7 +27,7 @@ Count log entries newer than the latest `digest/<file>.md` (or all logs if no di
 
 If writing: `features/$ARGUMENTS/digest/<UTC-ISO-timestamp>Z-<your-repo>.md`. Cover per repo: current goal, done, next, blocked, contracts in play (with version), open cross-repo questions. Reference (don't restate) contracts and decisions in `refs:`. Frontmatter `summary:` is required (one sentence ≤ 30 words, **single line** — no `>` block scalars) and `author: <your-repo>`. Body 400–800 words (lint cap 800).
 
-**Tombstone your previous digest.** A digest is a point-in-time handoff, not history — once your new one exists, your old one is dead weight every future reader pays for (the retro measured ~36% of one feature's corpus as superseded digests). After writing the new digest, drop a sibling tombstone for **your own** most recent prior digest (skip if it's already tombstoned or this is your first):
+**Tombstone your previous digest.** A digest is a point-in-time handoff, not history — once the new one exists the old one is dead weight every future reader pays for (superseded digests once reached ~36% of a feature's corpus). Drop a sibling tombstone for **your own** most recent prior digest, unless it is already tombstoned or this is your first:
 
 ```yaml
 # digest/<old-stem>.superseded.md
@@ -64,20 +62,21 @@ Also check your existing open lines in `owed.dsl` (edit in place, own lines only
 
 A promise that lives only in prose is a dropped write next session — the ledger is what `/resume` re-surfaces and `/close-project` blocks on.
 
+**Then ask the same question about durable knowledge:** did this session establish something that outlives the feature — a house pattern confirmed, a convention settled, a shared term pinned down, a repo-wide gotcha found? If yes, that is a `/global-add <project> <category> <slug>`, not a log entry. A log entry is read once by whoever is on the inbox that day; a globals entry is what stops the *next* feature re-deriving it. This is the least-used command in the framework and the most consistently regretted: one feature re-audited the same donor service four separate times from four separate repos, and its project's `globals/` folder ended with a single entry and a `PROJECT.md` still holding a TODO placeholder.
+
 ### 3. Cursor (always)
 
-**Overwrite** `features/$ARGUMENTS/cursors/<your-repo>/current.md` (rolling — one per repo per feature, edited in place):
+**Overwrite** `features/$ARGUMENTS/cursors/<your-repo>/current.md` (rolling, one per repo per feature):
 
-- `at:` — now, ISO with colons (`date -u +"%Y-%m-%dT%H:%M:%SZ"`).
-- `last_checkpoint_read` — orchestrator snapshot filename used (or the digest you just wrote if no snapshot yet).
-- `last_log_read` — filename of the latest log entry processed (or its `@at:` ISO — both compare correctly against filename timestamps). Works for both `.dsl` and legacy `.md` entries.
-- `last_pivot_read` — latest `[pv]` entry filename (or `@at:` ISO) acknowledged (or `null`).
-- `contracts_synced` — per-API version file you're synced against (`.dsl` or legacy `.md`).
-- `last_decision_read` — latest decision filename read (YAML).
+- `at:` — now, from `date -u +"%Y-%m-%dT%H:%M:%SZ"`.
+- `last_checkpoint_read` — the orchestrator snapshot you used, or the digest you just wrote if there is no snapshot yet.
+- `last_log_read` — latest log entry processed, filename or `@at:` (both sort correctly, both formats).
+- `last_pivot_read` — latest `[pv]` acknowledged, or `null`.
+- `contracts_synced` — per-API version file you're synced against.
+- `last_decision_read` — latest decision filename read.
+- `mission_amendments` — the `Amendments:` count from `_index.md`, so the next resume can skip re-reading an unchanged MISSION.md.
 
-Body: one short line — what next-session-you should remember in ≤ 5 words. Frontmatter does the work.
-
-Legacy timestamped cursor files: leave them. `current.md` is the source of truth.
+Body: one short line — what next-session-you should remember in ≤ 5 words. Leave any legacy timestamped cursor files alone; `current.md` is the source of truth.
 
 ### 4. Idle positional (when your part is done but the feature isn't)
 
@@ -88,6 +87,8 @@ Skip this step if you're mid-work and just clearing context — your existing po
 ### 5. Checkpoint — delta snapshot (only if step 1 wrote a digest)
 
 One extra write now, from state you already hold, instead of the next session paying a cold `/refresh` (~8k) to recover it. Write **as `orchestrator`** — this file only. Path: `features/$ARGUMENTS/orchestrator/<UTC-ISO-timestamp>Z-orchestrator.md`.
+
+**Re-list `orchestrator/` first.** `delta_of:` must name the newest snapshot that exists *now*, not the one you loaded at session start — a peer handing off concurrently will have written one, and a delta pointing at a superseded parent forks the chain so there is no longer a single "latest checkpoint". If that newest snapshot already covers what your session did, **skip this step**: say so in the wrap-up rather than writing a near-duplicate.
 
 - Frontmatter: `type: orchestrator-snapshot`, `author: orchestrator`, `at:` (ISO w/ colons), `status:`, `trigger: handoff`, `summary:` (≤ 30 words), `delta_of: <prev snapshot filename>`, `unchanged_from_prev: [<sections omitted>]`.
 - Body: **only what moved** — Headline, What shipped, your repo's row, Open for the human. ≤ 250 words (CONVENTIONS).

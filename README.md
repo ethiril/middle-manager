@@ -12,21 +12,33 @@ Mission Control for multi-repo Claude Code agents. Each agent works in its own r
 
 ## Setup
 
-There are two scripts. Step 1 runs once per machine since slash commands are user-global, and step 2 runs once per participating repo.
+One script. Run it after any change to the roster and it brings the whole machine back into line.
 
 ```bash
-./framework/bin/setup-claude.sh                                                       # step 1 (interactive)
-./framework/bin/wire-repo.sh /path/to/your-repo your-identity "Your one-line role"    # step 2
+./framework/bin/setup-claude.sh
 ```
 
-What they do:
+It drops you into an interactive menu and nothing on disk changes until you hit `a` to apply or `f` to force. The other keys are `s` for per-file state, `p` for target paths, and `d` for diffs. On apply it:
 
-- **Step 1** symlinks `framework/commands/*.md` into `~/.claude/commands/` so Claude Code picks them up in every CWD. It drops you into an interactive menu, and nothing on disk changes until you hit `a` to apply or `f` to force. The other keys are `s` for per-file state, `p` for target paths, and `d` for diffs.
-- **Step 2** patches the repo's `.claude/settings.local.json` with permissions, hooks, and a framework version marker, appends a pointer line to its `CLAUDE.md`, and adds its row to [`AGENTS.md`](./AGENTS.md).
+- symlinks `framework/commands/*.md` into `~/.claude/commands/` so Claude Code picks them up in every CWD;
+- writes `shared_context_root`, the shared-context permission bundle, and the three hooks (lint, index-rebuild, session-cursor) into `~/.claude/settings.json`;
+- reads the [`AGENTS.md`](./AGENTS.md) roster and wires every listed checkout — identity marker, framework version marker, per-repo permissions, and a `CLAUDE.md` pointer line.
 
-Both scripts are idempotent so you can safely re-run them. Restart any open Claude sessions afterwards and that's the whole setup.
+**Adding a repo that isn't on the roster yet** is the one case that needs its own command, because only you can say what the repo is called and what it does:
 
-If you'd rather do it by hand, the four sub-steps are spelled out further down.
+```bash
+./framework/bin/wire-repo.sh /path/to/your-repo your-identity "Your one-line role"
+```
+
+That adds the roster row; from then on `setup-claude.sh` keeps it in sync with everything else.
+
+It also re-stamps the shared command blocks (see below). Everything is idempotent, so re-running is always safe. Restart any open Claude sessions afterwards and that's the whole setup.
+
+> **Shared command blocks.** Several slash commands have to state the artefact formats and the version skip-rule identically. Those paragraphs live once in [`framework/command-blocks.md`](./framework/command-blocks.md) and are stamped into the command files between `<!-- shared:… -->` markers by `framework/bin/sync-command-blocks.mjs` (run automatically on apply; `--check` fails on drift). Edit the canonical file, never the copies. Hand-maintained, they drifted immediately: a version bump reached three of five commands, and the other two went on telling agents "you're current, skip the spec" above a description of the previous version's formats.
+
+> **Why one entry point.** The hooks used to be per-repo, written only by `wire-repo.sh`. A repo onboarded through `/bootstrap` and `/join` alone got permissions and a version marker — which made it *look* wired — but no lint and no session-cursor safety net. One feature ran to completion that way: nothing validated a single artifact write, and the formats drifted exactly where they are fiddliest. The hooks are global now, and the roster is reconciled here, so that state is no longer reachable.
+
+If you'd rather do it by hand, the sub-steps are spelled out further down.
 
 ---
 
@@ -159,39 +171,36 @@ Only files matching `framework/commands/*.md` get touched, so anything else alre
 
 There are two optional environment variables you can set: `CLAUDE_COMMANDS_DIR` overrides the default `~/.claude/commands` target, and `NO_COLOR=1` disables colors.
 
-### 2. Wire the hooks into each repo
+### 2. Register the hooks — once, globally
 
-There are two hooks to add. Paste the block below as a sibling of the existing `permissions` block in `.claude/settings.local.json`, substituting in the absolute path:
+All three go in `~/.claude/settings.json`, not per-repo. Each one keys off the artifact path, so it is inert outside `features/**` and costs nothing in an unrelated repo. Global is also the only shape that survives a checkout nobody remembered to wire — a fresh `git worktree`, or a repo onboarded through `/bootstrap` and `/join` alone.
 
 ```jsonc
 "hooks": {
   "PreToolUse": [
-    {
-      "matcher": "Write|Edit|Bash",
-      "hooks": [
-        { "type": "command", "command": "<SHARED_CONTEXT_ROOT>/framework/bin/hook-lint.sh" }
-      ]
-    }
+    { "matcher": "Write|Edit|Bash",
+      "hooks": [{ "type": "command", "command": "<SHARED_CONTEXT_ROOT>/framework/bin/hook-lint.sh" }] }
   ],
   "PostToolUse": [
-    {
-      "matcher": "Write|Edit",
-      "hooks": [
-        { "type": "command", "command": "<SHARED_CONTEXT_ROOT>/framework/bin/hook-render.sh" }
-      ]
-    }
+    { "matcher": "Write|Edit",
+      "hooks": [{ "type": "command", "command": "<SHARED_CONTEXT_ROOT>/framework/bin/hook-render.sh" }] }
+  ],
+  "SessionEnd": [
+    { "hooks": [{ "type": "command", "command": "<SHARED_CONTEXT_ROOT>/framework/bin/hook-session-cursor.sh" }] }
   ]
 }
 ```
 
 - `hook-lint.sh` validates new files under `features/<slug>/`: word budgets, canonical filenames, format grammar, identity roster. It also blocks shell writes into artifact paths (redirects, `tee`, `cp`, `sed -i`, … — agents must use the Write tool so lint can run) and grammar-checks `owed.dsl` edits. It **blocks** violations by default (the agent sees why and re-plans); set `SHARED_CONTEXT_LINT_MODE=warn` to downgrade to stderr warnings.
-- `hook-render.sh` rebuilds the written feature's `_index.md` — the file agents read first. Pure aggregation, no LLM cost, no HTML. It's a safety net: the commands already rebuild the index themselves, so this only catches writes made outside a command. (`setup-claude.sh` now registers it globally in `~/.claude/settings.json`; if you have it wired per-repo as well it just runs twice, harmlessly. Name kept for existing wiring.)
+- `hook-render.sh` rebuilds the written feature's `_index.md` — the file agents read first. Pure aggregation, no LLM cost, no HTML. It's a safety net: the commands already rebuild the index themselves, so this only catches writes made outside a command.
+- `hook-session-cursor.sh` is the `/handoff` safety net. If a session ends without a handoff, it writes a trace-derived `auto: true` shadow cursor so the next resume stays cheap. Runs after the model is gone, so it costs zero tokens; it's inert unless diagnostics traces exist.
 
-Three more hooks are worth knowing about:
+If a repo already carries one of these in its own `.claude/settings.local.json`, it just runs twice, harmlessly — `wire-repo.sh` skips writing a local copy of anything already registered globally.
 
-- `framework/bin/hook-session-cursor.sh` (SessionEnd; wired by `wire-repo.sh`) — the `/handoff` safety net. If a session ends without a handoff, it writes a trace-derived `auto: true` shadow cursor so the next resume stays cheap. Runs after the model is gone, so it costs zero tokens; it's inert unless diagnostics traces exist.
-- `framework/bin/hook-diagnostics.sh` (PreToolUse on `Read|Write|Edit|Bash`; opt-in) — records zero-token usage traces that `/diagnose` analyzes, and that the auto-cursor derives from.
-- `framework/bin/hook-orchestrate.sh` (PostToolUse; off by default) — auto-snapshots on every digest write via a headless model call. The only hook that costs real tokens, and now largely redundant: `/handoff` writes the snapshot itself, in-session, from context it already has.
+Two more hooks are worth knowing about, both off by default:
+
+- `framework/bin/hook-diagnostics.sh` (PreToolUse on `Read|Write|Edit|Bash`) — records zero-token usage traces that `/diagnose` analyzes, and that the auto-cursor derives from. **Worth turning on for at least one feature.** It costs nothing at runtime and it is the only way to answer "did agents actually read the index, or did they greedy-read the log?" — the questions a retro otherwise has to infer. Add it the same way as the three above, with `"matcher": "Read|Write|Edit|Bash"`. Trace files land in `.diagnostics/sessions/` and are gitignored.
+- `framework/bin/hook-orchestrate.sh` (PostToolUse) — auto-snapshots on every digest write via a headless model call. The only hook that costs real tokens, and now largely redundant: `/handoff` writes the snapshot itself, in-session, from context it already has.
 
 ### 3. Point each repo's `CLAUDE.md` at this folder
 

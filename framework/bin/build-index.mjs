@@ -26,6 +26,7 @@ async function main() {
   const { featureCount, projectCount } = await buildIndexes({
     featuresDir: join(REPO_ROOT, 'features'),
     globalsDir: join(REPO_ROOT, 'globals'),
+    repoRoot: REPO_ROOT,
     slug,
   });
 

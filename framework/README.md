@@ -30,6 +30,8 @@ The resolved identity must be listed in `AGENTS.md`; lint refuses a `from:` that
 Each slash command (§4) owns its own protocol. The rules below apply to every command.
 
 - **Sort by filename, not mtime.** Filenames are UTC ISO timestamps; mtime is clock-skew-prone.
+- **Never compose a timestamp by hand.** Run `date -u +"%Y-%m-%dT%H-%M-%SZ"` and use what it returns. A pattern-generated stamp is usually *ahead* of the real write, which sorts it in front of writes that genuinely came later and hides it from any peer whose cursor has already passed that point. Lint rejects a stamp more than 2 minutes ahead of the clock.
+- **Re-list `log/` immediately before you write into it.** A directory listing taken earlier in the session is stale by the time you act on it, and the file that landed in between is exactly the one that changes your answer. Three separate crossed-wires exchanges on one feature — a hold re-asserted after it was lifted, an allow-list asked for twice after being refused, a verdict written against superseded terraform — were all one agent writing from a listing a few minutes old.
 - **Default skip** `status: superseded`, files with a `*.superseded.md` sibling, and `*.skipped.md`. Only `/audit` reads them.
 - **DSL entries retired by a later `[pv]`'s `supersedes:` are out of scope** in every mode except `/audit`.
 - **`overview/` is deprecated.** Agents never write to it. MISSION.md + `## Amendments` is the single source of feature identity.
@@ -52,7 +54,8 @@ features/<slug>/
 ├── decisions/          ADRs (any repo)
 ├── digest/             deep checkpoints (any repo; session-end or every ~10 log entries)
 ├── log/                cross-repo messages (every repo)
-├── owed.dsl            obligation ledger (rolling; any repo appends/resolves its own lines)
+├── owed.dsl            obligation ledger — **open lines only** (rolling; any repo appends/resolves its own lines)
+├── owed.done.dsl       generated; resolved obligations swept here by the index builder. `/audit` only
 ├── tickets/<slug>.md   single-source-of-truth long-form work specs (edit-in-place)
 └── cursors/<repo>/     your bookmark; `current.md` rolls in place, owner-only
 
@@ -109,6 +112,7 @@ Each command file owns its protocol. This table is just the index.
 | What happened                                | Write where                                                                                        |
 |----------------------------------------------|----------------------------------------------------------------------------------------------------|
 | Code change others should know about         | `log/<iso>-<self>-<slug>.dsl` (`[kind]` = `ch` or `fy`)                                            |
+| The human gave a directive that shifts direction | `log/` `[dv]`, `<self> > all`, quoted verbatim — before you act on it. A resulting `/pivot` `refs:` it |
 | Designing a **brand-new** API (no version yet) | Shape-proposal `[q]` to every consumer first; build v1.0.0 only after a shape `[a]`/`[ak]` (see CONVENTIONS → shape gate) |
 | Changed/added an API surface                 | `contracts/<api>/<iso>-<repo>-v<version>.dsl` + `log/` `[cc]`                                      |
 | Published a **breaking** contract version    | `[cc]` as above **+** sweep `decisions/` for entries whose mechanism it retires — annotate or supersede each; if it retires a *built* design, ship `/pivot` with it |
@@ -148,9 +152,19 @@ Tombstones: `<original-stem>.superseded.md` (retires a sibling); `<iso>-<repo>-v
 
 ## 7. Artefact formats
 
-**`FRAMEWORK_VERSION = 5`** — bumped when grammars change. Agents whose `.claude/settings.local.json` carries `"shared_context_framework_version": 5` can skip re-reading this section. `/bootstrap` and `/join` write the field.
+**`FRAMEWORK_VERSION = 6`** — bumped when grammars change. Agents whose `.claude/settings.local.json` carries `"shared_context_framework_version": 6` can skip re-reading this section. `/bootstrap` and `/join` write the field.
+
+> **This number is the artefact-grammar version, not the repo release.** They are independent and they do drift: the repo shipped a release called "Framework version 6" while `FRAMEWORK_VERSION` was still 5, because that release changed commands and scripts but no grammar. The skip rule above keys on *this* number only. When talking about a release, say "the v6 release"; when talking about formats, say `FRAMEWORK_VERSION`.
 
 **Bump triggers:** changing an existing format's grammar; introducing a new compact format flavour; renaming a kind code. **Non-bumps:** adding optional YAML fields with defaults; adding a new kind code that doesn't replace an existing one. Bumps require a `vN → vN+1: <what changed>` migration note.
+
+**`v5 → v6`:**
+- **Resolved obligations are swept out of `owed.dsl`** into a generated `owed.done.dsl`, read only by `/audit`. Resolve exactly as before (append `| done: …` in place); the index builder relocates the line. Never write the archive by hand — lint refuses it. One feature's ledger was 70% settled history that every repo re-read on every resume.
+- **`trigger: human: <what>`** on an owed line marks an obligation only the human can release. The index lists those separately so agents stop re-surfacing work they cannot do.
+- **New kind `dv`** — a human directive, quoted verbatim by the repo that received it, `<self> > all [dv]`. Not acked; `refs:`-cited by any `[pv]` it causes.
+- **Rich contracts may be md+YAML again** — `contracts/<api>/<iso>Z-<repo>-v<X.Y.Z>.md` is first-class for surfaces too large for the one-line DSL, reversing v5's "legacy, do not write new". YAML inside a `.dsl` file is still rejected: the extension declares the grammar.
+- **No future-dated filenames** — a stamp more than 2 minutes ahead of wall clock is rejected. Generate with `date -u +"%Y-%m-%dT%H-%M-%SZ"`.
+- Non-breaking: `mutations:` is a labelled data section, exempt from the log word budget.
 
 **`v4 → v5`:**
 - **Targeted `[ak]` may carry a body** — an ack to a **single repo** may include a substantive body ("received, and here's what I did with it"). Broadcast sweeps (`<self> > all [ak]`) stay batched and body-less. v4 forbade bodies on every ack; practice wrote them anyway, usefully — the spec now matches the useful practice. Lint enforces the split.
@@ -179,11 +193,12 @@ from > to [kind] @at: summary | refs: r1,r2 | body...
 ```
 
 - `from` — repo identifier. `to` — repo OR `all` OR comma-separated list.
-- `kind` — `cc` contract-change, `q` question/ask, `a` answer, `fy` fyi, `bl` blocker, `pv` pivot, `ch` change, `ak` ack, `tk` ticket-update.
+- `kind` — `cc` contract-change, `q` question/ask, `a` answer, `fy` fyi, `bl` blocker, `pv` pivot, `ch` change, `ak` ack, `tk` ticket-update, `dv` human directive.
 - `@at` — ISO with colons (UTC). Legacy: leading `[at]` prefix; parser accepts both.
 - `summary` — ≤ 30 words. `refs:` — optional comma-separated paths. `body` — prose; pipe-escape (`\|`) embedded `|`.
 - `kind: pv` includes `supersedes: all-prior` (or comma-separated filenames/`@at`s) as a labelled section before `body`. The `[pv]` body is the **single authoritative account** of a pivot — later digests/snapshots/amendments reference its filename, max one recap line.
 - `kind: ak` has two shapes (v5): **broadcast sweep** — one file per session, `<self> > all [ak] @<iso>: absorbed <N> fyis | refs: <f1>,<f2>,...`, refs list every absorbed `[fy]`, **no body**, never one file per fyi; **targeted ack** — `<self> > <one-repo> [ak]` may carry a body when the acknowledgment says something ("received; here's what I did / what still stands"). If the body answers a `[q]`, it's an `[a]`, not an `[ak]`.
+- `kind: dv` records an instruction **the human gave in chat**, written verbatim by whichever repo received it, as `<self> > all [dv]`. Quote the directive; don't paraphrase it, and don't blend it with your reaction to it — your reaction is a separate `[ch]` or `[pv]`. Nobody acks a `[dv]`; it is a citable fact, and a `[pv]` that follows one should `refs:` it. Write one whenever an instruction changes direction, scope, or a decision, because otherwise the highest-leverage input in the feature exists only inside one agent's context. On `move-plakoya-to-ecs` the instruction that retired two ADRs and triggered two simultaneous pivots survived only as three different agents' paraphrases in three different log bodies, with no primary source anywhere.
 - `q`-ask is **blocking** (asker can't proceed without `a`). `q`-question is non-blocking ("while you're here").
 
 Example `2026-05-15T14-23-00Z-api-welcome-email-cc.dsl`:
@@ -211,11 +226,13 @@ Resolved lines get ` | done: <iso> refs: <fulfilling-file>` appended in place:
 - `<iso>` — when the promise was made (ISO with colons, UTC).
 - `<what>` — the owed write, ≤ 20 words. Name the artefact kind (`[fy]`, contract bump, `[ch]`) and the audience.
 - `trigger:` — the event or date that makes the write due ("prod deploy", "flutter merge", "2026-06-01").
+- **`trigger: human: <what>`** marks an obligation only the human can release — a manual pipeline run, credentials, an approval, a decision. The index pins these separately, and agents stop re-surfacing them as their own actionable work. Use it instead of `trigger: now` whenever "now" really means "as soon as someone who is not me does something": two lines on one feature read `trigger: now` for a manually-triggered ECR build, so every resume in every repo re-listed them as actionable and no agent could ever action them. Same convention as the `human:` prefix on a positional `blocked_on`.
 - `refs:` — where the promise was made (log/digest file).
 - `unblocked:` *(optional, v5)* — `| unblocked: <iso> [<note>] refs: <file>` — the trigger has fired but the write hasn't happened yet. Line stays open; the index badges it actionable-now.
 - **Cancelling** *(v5)* — a line whose trigger died (declined `[tk]`, direction change) resolves with `| done: <iso> refs: cancelled — <reason>`. Owner-only, like any resolution.
 - Allowed labelled sections are exactly `trigger:`, `refs:`, `unblocked:`, `done:` — lint rejects others.
 - Pipe-escape (`\|`) embedded `|`.
+- **Resolved lines are swept out.** The index builder moves any line carrying `done:` into `features/<slug>/owed.done.dsl`, so `owed.dsl` holds only what is still owed. Resolve your line exactly as before — append `| done: …` in place — and the next build relocates it; never write `owed.done.dsl` yourself (lint refuses). Only `/audit` reads the archive. A resolved line is settled history, and leaving it in the hot path made one feature's ledger 70% dead weight that every repo re-read on every resume.
 
 **Write at promise time, not from memory later.** Any phrasing like "will [fy] after…", "owed", "pending vX bump" in a log/digest you're writing means an `owed.dsl` line exists before your session ends (`/handoff` enforces this). Open lines are pinned on the dashboard's "Needs your attention" and in `_index.md`; `/close-project done` refuses while any line is open.
 
@@ -235,6 +252,10 @@ welcome-email-job@1.0.0 [active] by api: v1 job schema | consumers: worker | bre
 
 Supersession: `<api>/<original-stem>.superseded.md` sibling tombstone (YAML, see below).
 
+**Two shapes, chosen by what the contract has to carry.** The one-line DSL above is right for a contract that *is* a schema — a queue job, an event payload, a small surface a consumer wires up once. But a route surface with two dozen endpoints, tagged-enum discriminators, per-route auth classes and the traps a consumer will hit ("eight routes return 200 with a zero-length body, not `{}`") is not a line of DSL, and squeezing it into one produces something nobody can act on. For those, write `contracts/<api>/<iso>Z-<repo>-v<X.Y.Z>.md` with the YAML frontmatter below and a structured body — no word budget, because a schema is a schema.
+
+This is a correction, not an extension: v5 called md+YAML contracts "legacy, read-only". Practice ignored that, correctly — both contracts on `move-plakoya-to-ecs` were written as markdown, and the 10KB route-surface one is what let its consumer stand up a CI harness against a real service instead of waiting on a sandbox. What v5 was actually right to reject is **YAML inside a `.dsl` file**; lint still refuses that, because the extension is what tells a reader which grammar to expect. Pick the extension that matches the content.
+
 ### repo status — positional, one file per snapshot
 
 Path: `features/<slug>/repos/<repo>/<iso>.positional`. Single line per file.
@@ -247,6 +268,7 @@ repo|at|summary|current_goal|done|next|blocked_on|contracts_in_play|open_questio
 
 - `done`, `next`, `blocked_on` are `~`-separated string lists.
 - `contracts_in_play`, `open_questions` are **inline JSON** (empty = `[]`; blank field is a parse error).
+- **This is machine-readable status, not narrative.** It answers "where is this repo, and is it blocked" for the index and the dashboard — the story of the session belongs in your digest, which has three times the budget and a reader who wants it. Keep each `done`/`next` item to a phrase. Positionals on one feature reached 390 words against a 250 cap by restating the digest paragraph-for-paragraph, and every other repo paid to read both.
 - **`blocked_on` auto-surfaces on the dashboard's "Needs your attention".** One short phrase per concrete blocker. No `/refresh` needed.
 - **`human:` prefix on a `blocked_on` entry** (e.g. `human: deploy subs-gw to prod`) marks a blocker only the human can clear — a deploy, an approval, credentials. The dashboard pins these at the top and they never age out with feature activity. Use it whenever your next step is gated on human action; the matching snapshot status is `blocked-on-human` (see CONVENTIONS).
 
@@ -309,6 +331,9 @@ last_pivot_read: null
 contracts_synced:
   auth-api: 2026-05-15T14-23-00Z-backend-v0.3.0.md
 last_decision_read: 2026-05-15T14-23-00Z-use-jwt.md
+mission_amendments: 2   # optional (v6): Amendments count from _index.md's Mission
+                        # section. Matching count on the next resume => MISSION.md
+                        # is unchanged and does not need re-reading.
 # body: one short line — what next-session-you should remember in five words
 # Optional `auto: true`: written by the SessionEnd safety net (hook-session-cursor.sh)
 # when a session ended without /handoff — trace-derived bookmark only, no digest
@@ -350,7 +375,11 @@ at: 2026-05-15T22:06:40Z
 reason: One sentence — why this version was discussed and not written.
 ```
 
-### Legacy contract md+YAML (still read; do not write new)
+### Rich contract md+YAML — `contracts/<api>/<iso>Z-<repo>-v<X.Y.Z>.md`
+
+For surfaces too large for the one-line DSL (see "Two shapes" above). Frontmatter,
+then a structured body: endpoints/fields, auth classes, error posture, and the
+traps a consumer will otherwise discover at integration time.
 
 ```yaml
 type: contract
@@ -363,7 +392,12 @@ supersedes: 2026-05-13T10-00-00Z-backend-v0.2.0.md
 consumers: [frontend, mobile]
 breaking: false
 status: active | superseded
+depends_on: [other-api v1.0.0]        # optional
 ```
+
+Write the body for someone building against it without access to your source:
+state what the code does, and where the two could disagree, say the code wins and
+invite a patch version.
 
 ---
 
@@ -390,6 +424,7 @@ status: active | superseded
 ## 9. Where to go next
 
 - [`CONVENTIONS.md`](./CONVENTIONS.md) — Mission Control rules (orchestrator snapshot format, word budgets, lint).
+- [`command-blocks.md`](./command-blocks.md) — canonical text for the format note and version skip-rule that several commands share. If you are changing §7 above, change that file too and run `bin/sync-command-blocks.mjs`, or the commands will keep asserting the old grammar.
 - [`orchestrator/brief.md`](./orchestrator/brief.md) — read this **if your identity is `orchestrator`**.
 - [`examples/sample-feature/`](./examples/sample-feature/) — a complete worked feature.
 - [`templates/MISSION.md`](./templates/MISSION.md) — what `/bootstrap` copies in.

@@ -306,7 +306,15 @@ async function parseLatestSnapshot(folderPath) {
 // Returns {filename, fm, body} or null. The "latest" is by filename sort
 // (filenames begin with ISO timestamp).
 async function latestRepoStatus(folderPath) {
-  const filenames = await listArtefactFilenames(folderPath);
+  // `repos/<repo>/` holds timestamped status files *and* the rolling
+  // `touched.dsl` file index. `touched.dsl` sorts after every ISO-stamped name,
+  // so taking the plain last entry picked the file index and returned null —
+  // silently erasing that repo from derived state, its `blocked_on` lifecycle
+  // flags, and the staleness calculation. It went unnoticed on
+  // move-plakoya-to-ecs because the one repo that never wrote a touched.dsl was
+  // the only one that kept showing up.
+  const filenames = (await listArtefactFilenames(folderPath))
+    .filter(name => name.endsWith('.positional') || name.endsWith('.md'));
   if (!filenames.length) return null;
   const latest = filenames[filenames.length - 1];
   const text = await readFile(join(folderPath, latest), 'utf8');
@@ -331,10 +339,22 @@ export async function loadFeature(featuresDir, slug) {
   const digest = await parseLatestSnapshot(join(featurePath, 'digest'));
 
   const repoDirs = await listDirectoryNames(join(featurePath, 'repos'));
+  // A status file that doesn't parse is dropped from every downstream view —
+  // derived state, blocked_on flags, staleness. Silently, which is the problem:
+  // features exist whose repo wrote YAML into a `.positional` and then
+  // disappeared from its own index. Track those repos so the index can say so.
   const repoStatuses = {};
+  const unparsedRepoStatuses = [];
   for (const repo of repoDirs) {
-    const latest = await latestRepoStatus(join(featurePath, 'repos', repo));
-    if (latest) repoStatuses[repo] = latest;
+    const repoPath = join(featurePath, 'repos', repo);
+    const latest = await latestRepoStatus(repoPath);
+    if (latest) {
+      repoStatuses[repo] = latest;
+      continue;
+    }
+    const hasStatusFile = (await listArtefactFilenames(repoPath))
+      .some(name => name.endsWith('.positional') || name.endsWith('.md'));
+    if (hasStatusFile) unparsedRepoStatuses.push(repo);
   }
 
   // log items come from the rolling .dsl plus any legacy md files.
@@ -376,6 +396,7 @@ export async function loadFeature(featuresDir, slug) {
     orchestrator,
     digest,
     repoStatuses,
+    unparsedRepoStatuses,
     repoDirs,
     counts,
     lastActivity,

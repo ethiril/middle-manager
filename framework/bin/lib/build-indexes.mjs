@@ -15,6 +15,8 @@ import { join } from 'node:path';
 import { listDirectoryNames } from './fs-utils.mjs';
 import { loadFeature } from './feature.mjs';
 import { discoverProjects } from './globals.mjs';
+import { lintHookGap } from './hook-coverage.mjs';
+import { archiveResolvedObligations } from './owed-archive.mjs';
 import { renderIndex } from './render-index.mjs';
 import { renderGlobalIndex } from './render-global-index.mjs';
 
@@ -26,10 +28,13 @@ export async function loadFeatures(featuresDir) {
 // Writes one `_index.md` per feature. `slug`, when given, narrows the *writes*
 // to that feature — the caller still passes every loaded feature, because the
 // project indexes below need each one's MISSION frontmatter.
-export async function writeFeatureIndexes(features, slug) {
+//
+// `lintGap` is machine state rather than feature state, so it is resolved once
+// here and threaded through to every index.
+export async function writeFeatureIndexes(features, slug, { lintGap = null } = {}) {
   const targets = slug ? features.filter(feature => feature.slug === slug) : features;
   for (const feature of targets) {
-    await writeFile(join(feature.dir, '_index.md'), renderIndex(feature));
+    await writeFile(join(feature.dir, '_index.md'), renderIndex(feature, { lintGap }));
   }
   return targets.length;
 }
@@ -59,14 +64,24 @@ export async function writeProjectIndexes(globalsDir, features) {
 
 // One-call path for callers that don't need the loaded features afterwards
 // (the CLI and the hook). Returns what was written, for the log line.
-export async function buildIndexes({ featuresDir, globalsDir, slug }) {
-  const features = await loadFeatures(featuresDir);
+export async function buildIndexes({ featuresDir, globalsDir, slug, repoRoot }) {
+  let features = await loadFeatures(featuresDir);
 
   if (slug && !features.some(feature => feature.slug === slug)) {
     throw new Error(`No feature folder at ${join(featuresDir, slug)}`);
   }
 
-  const featureCount = await writeFeatureIndexes(features, slug);
+  // Sweep settled obligations before rendering, so the index reflects the
+  // ledger the next agent will actually read. Reload only if something moved.
+  const targets = slug ? features.filter(feature => feature.slug === slug) : features;
+  let swept = 0;
+  for (const feature of targets) {
+    swept += await archiveResolvedObligations(feature.dir);
+  }
+  if (swept) features = await loadFeatures(featuresDir);
+
+  const lintGap = repoRoot ? await lintHookGap(repoRoot) : null;
+  const featureCount = await writeFeatureIndexes(features, slug, { lintGap });
   const projectCount = await writeProjectIndexes(globalsDir, features);
 
   return { features, featureCount, projectCount };

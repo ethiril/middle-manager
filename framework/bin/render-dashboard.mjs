@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { listMarkdownFilenames } from './lib/fs-utils.mjs';
 import { isStale } from './lib/feature.mjs';
 import { loadFeatures, writeFeatureIndexes, writeProjectIndexes } from './lib/build-indexes.mjs';
+import { lintHookGap } from './lib/hook-coverage.mjs';
 import { renderRootDashboard, renderFeatureStandalone, renderFeatureBody, renderBrowseFragment } from './lib/render-html.mjs';
 import { renderDocFromFile, renderFolderIndex, renderExamplesIndex } from './lib/render-docs.mjs';
 
@@ -45,7 +46,9 @@ async function main() {
 
   // The agent-facing indexes come first — same code path as `build-index.mjs`,
   // so a dashboard render can never leave them older than the HTML beside them.
-  await writeFeatureIndexes(features);
+  // The lint-gap flag is resolved here too: without it a dashboard render would
+  // quietly strip a warning that `build-index.mjs` had just written.
+  await writeFeatureIndexes(features, undefined, { lintGap: await lintHookGap(REPO_ROOT) });
   const projectCount = await writeProjectIndexes(GLOBALS_DIR, features);
 
   // Per-feature HTML written next to each feature folder:
