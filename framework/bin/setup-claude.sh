@@ -279,12 +279,35 @@ build_shared_context_permission_patterns() {
     "Bash(shasum *)"
 }
 
-# The index-rebuild hook. Every skill that writes feature state already ends
-# with `build-index.mjs`; this PostToolUse hook is the safety net for writes
-# that happen outside a skill, so `_index.md` can never go stale. Cheap and
-# index-only — it does not touch the dashboard.
-build_shared_context_hook_command() {
-  printf '%s\n' "$shared_context_root/framework/bin/hook-render.sh"
+# The hooks every participating repo needs. All three are registered globally
+# rather than per-repo: each one keys off the artifact path, so it is inert
+# outside `features/**` and costs nothing in an unrelated repo. Registering
+# globally is also the only shape that survives a checkout nobody remembered to
+# wire — a fresh git worktree, or a repo onboarded through /bootstrap and /join
+# alone. That gap is what let a whole feature run with no lint at all.
+#
+# Format per entry: "<event>|<matcher>|<script>". An empty matcher means the
+# event takes none (SessionEnd).
+#
+#   hook-render.sh   rebuilds `_index.md` after writes made outside a command
+#   hook-lint.sh     blocks malformed artifact writes before they land
+#   hook-session-cursor.sh  writes a shadow cursor when a session skips /handoff
+build_shared_context_hook_specs() {
+  printf '%s\n' \
+    "PostToolUse|Write|Edit|$shared_context_root/framework/bin/hook-render.sh" \
+    "PreToolUse|Write|Edit|Bash|$shared_context_root/framework/bin/hook-lint.sh" \
+    "SessionEnd||$shared_context_root/framework/bin/hook-session-cursor.sh"
+}
+
+# Split "<event>|<matcher>|<script>" without tripping over the `|` inside a
+# matcher like `Write|Edit|Bash`: the event is up to the first delimiter, the
+# script is everything after the last, and the matcher is what remains.
+parse_hook_spec() {
+  local spec="$1"
+  hook_event="${spec%%|*}"
+  hook_command="${spec##*|}"
+  hook_matcher="${spec#*|}"
+  hook_matcher="${hook_matcher%|*}"
 }
 
 # Add any missing pattern from the bundle into permissions.allow in
@@ -421,78 +444,81 @@ PY
   printf '%s/%s' "$set_count" "$total"
 }
 
-# Whether the index hook is already registered under hooks.PostToolUse.
-# Matches on the command path alone, ignoring the matcher — a repo that wired
-# it by hand with a different matcher still counts as enrolled.
-shared_context_hook_state() {
-  local cmd
-  cmd="$(build_shared_context_hook_command)"
+# How many of the hook bundle are registered, as "<set>/<total>". Matches on
+# the command path alone, ignoring the matcher — a machine that wired one by
+# hand with a different matcher still counts as enrolled. Hook read/write is
+# python3-only: the framework already hard-depends on it (hook-lint.sh execs
+# python3), and three events with differing matcher shapes are far clearer in
+# python than in jq.
+count_shared_context_hooks_set() {
+  local specs=()
+  while IFS= read -r line; do specs+=("$line"); done < <(build_shared_context_hook_specs)
+  local total="${#specs[@]}"
 
-  if [[ ! -f "$claude_settings_file" ]]; then
-    printf 'missing'
+  if ! command -v python3 >/dev/null 2>&1; then
+    printf 'unknown/%s' "$total"
     return
   fi
 
-  if command -v jq >/dev/null 2>&1; then
-    if jq -e --arg cmd "$cmd" \
-      'any(.hooks.PostToolUse[]?.hooks[]?; .command == $cmd)' \
-      "$claude_settings_file" >/dev/null 2>&1; then
-      printf 'installed'
-    else
-      printf 'missing'
-    fi
-  elif command -v python3 >/dev/null 2>&1; then
-    python3 - "$claude_settings_file" "$cmd" <<'PY'
+  local set_count
+  set_count="$(python3 - "$claude_settings_file" "${specs[@]}" <<'PY'
 import json, sys
-path, cmd = sys.argv[1], sys.argv[2]
+path, specs = sys.argv[1], sys.argv[2:]
 try:
     with open(path) as f:
         data = json.load(f)
-    entries = data.get("hooks", {}).get("PostToolUse", [])
-    found = any(h.get("command") == cmd for e in entries for h in e.get("hooks", []))
+    hooks = data.get("hooks", {}) or {}
 except Exception:
-    found = False
-print("installed" if found else "missing")
+    hooks = {}
+
+def registered(event, command):
+    entries = hooks.get(event) or []
+    if not isinstance(entries, list):
+        return False
+    return any(
+        isinstance(h, dict) and h.get("command") == command
+        for e in entries if isinstance(e, dict)
+        for h in (e.get("hooks") or [])
+    )
+
+count = 0
+for spec in specs:
+    event, _, rest = spec.partition("|")
+    command = rest.rsplit("|", 1)[-1]
+    if registered(event, command):
+        count += 1
+print(count)
 PY
-  else
-    printf 'unknown'
-  fi
+)"
+  printf '%s/%s' "$set_count" "$total"
 }
 
-# Register the index hook in the global settings file, once. Never removes or
-# rewrites an existing PostToolUse entry.
+# Register any missing hook from the bundle in the global settings file.
+# Idempotent — never removes or rewrites an existing entry.
 write_global_shared_context_hooks() {
-  local cmd matcher state tmp_file
-  cmd="$(build_shared_context_hook_command)"
-  matcher="Write|Edit"
-  state="$(shared_context_hook_state)"
+  local specs=()
+  while IFS= read -r line; do specs+=("$line"); done < <(build_shared_context_hook_specs)
 
-  if [[ "$state" == "installed" ]]; then
+  if ! command -v python3 >/dev/null 2>&1; then
     printf "  %s%-7s%s %s%s%s\n" \
-      "$color_dim" "skip" "$color_reset" \
-      "$color_dim" "PostToolUse hook -> $cmd" "$color_reset"
+      "$color_red" "blocked" "$color_reset" \
+      "$color_dim" "(python3 not available; add the hooks by hand)" "$color_reset"
     return
   fi
 
   mkdir -p -- "$(dirname -- "$claude_settings_file")"
 
-  if command -v jq >/dev/null 2>&1; then
-    tmp_file="$(mktemp)"
-    if [[ -f "$claude_settings_file" ]]; then
-      jq --arg cmd "$cmd" --arg matcher "$matcher" '
-        .hooks //= {}
-        | .hooks.PostToolUse //= []
-        | .hooks.PostToolUse += [{matcher: $matcher, hooks: [{type: "command", command: $cmd}]}]
-      ' "$claude_settings_file" > "$tmp_file"
-    else
-      jq -n --arg cmd "$cmd" --arg matcher "$matcher" \
-        '{hooks: {PostToolUse: [{matcher: $matcher, hooks: [{type: "command", command: $cmd}]}]}}' > "$tmp_file"
-    fi
-    mv "$tmp_file" "$claude_settings_file"
-  elif command -v python3 >/dev/null 2>&1; then
-    python3 - "$claude_settings_file" "$cmd" "$matcher" <<'PY'
+  # Emits one "<verb> <event> <matcher> -> <command>" line per spec on stdout
+  # so the shell can colour it; the file is rewritten once, at the end.
+  #
+  # NOTE: macOS ships bash 3.2, whose $( ) parser scans a heredoc body for
+  # quotes instead of skipping it. A lone apostrophe anywhere below — in a
+  # comment, in prose, in "bash's" — swallows the rest of the file and every
+  # later function silently fails to define. Keep this body apostrophe-free.
+  local report
+  report="$(python3 - "$claude_settings_file" "${specs[@]}" <<'PY'
 import json, sys
-path, cmd, matcher = sys.argv[1], sys.argv[2], sys.argv[3]
+path, specs = sys.argv[1], sys.argv[2:]
 try:
     with open(path) as f:
         data = json.load(f)
@@ -500,29 +526,273 @@ try:
         data = {}
 except Exception:
     data = {}
+
 hooks = data.setdefault("hooks", {})
 if not isinstance(hooks, dict):
     hooks = {}
     data["hooks"] = hooks
-entries = hooks.setdefault("PostToolUse", [])
-if not isinstance(entries, list):
-    entries = []
-    hooks["PostToolUse"] = entries
-entries.append({"matcher": matcher, "hooks": [{"type": "command", "command": cmd}]})
+
+mutated = False
+for spec in specs:
+    event, _, rest = spec.partition("|")
+    matcher, _, command = rest.rpartition("|")
+
+    entries = hooks.setdefault(event, [])
+    if not isinstance(entries, list):
+        entries = []
+        hooks[event] = entries
+
+    already = any(
+        isinstance(h, dict) and h.get("command") == command
+        for e in entries if isinstance(e, dict)
+        for h in (e.get("hooks") or [])
+    )
+    # `-` stands in for "this event takes no matcher": tab is an IFS
+    # whitespace character, so the reading loop would collapse an empty
+    # field and shift the command into the matcher slot.
+    shown = matcher or "-"
+    if already:
+        print(f"skip\t{event}\t{shown}\t{command}")
+        continue
+
+    entry = {"hooks": [{"type": "command", "command": command}]}
+    if matcher:
+        entry = {"matcher": matcher, **entry}
+    entries.append(entry)
+    mutated = True
+    print(f"add\t{event}\t{shown}\t{command}")
+
+if mutated:
+    with open(path, "w") as f:
+        json.dump(data, f, indent=2)
+        f.write("\n")
+PY
+)"
+
+  local verb event matcher command label
+  while IFS=$'\t' read -r verb event matcher command; do
+    [[ -z "$verb" ]] && continue
+    [[ "$matcher" == "-" ]] && matcher=""
+    label="$event${matcher:+ $matcher} -> $command"
+    if [[ "$verb" == "skip" ]]; then
+      printf "  %s%-7s%s %s%s%s\n" \
+        "$color_dim" "skip" "$color_reset" \
+        "$color_dim" "$label" "$color_reset"
+    else
+      printf "  %s%-7s%s %s%s%s\n" \
+        "$color_green" "add" "$color_reset" \
+        "$color_cyan" "$label" "$color_reset"
+    fi
+  done <<<"$report"
+}
+
+# ---- repo roster ----
+#
+# AGENTS.md is already the list of participating repos and their absolute
+# CWDs, so it doubles as the work list for step 2 of setup. Reconciling against
+# it here is what makes this script the single entry point: run it and the
+# machine, the command symlinks and every rostered checkout converge together.
+# Previously `wire-repo.sh` was a separate manual step, and a repo onboarded
+# through /bootstrap + /join alone ended up with a version marker but no hooks —
+# wired-looking and unenforced.
+#
+# Emits one TSV row per roster entry: "<state>\t<identity>\t<cwd>\t<role>".
+#   wired    identity + version markers both current
+#   unwired  checkout exists but a marker is missing or stale
+#   absent   the CWD in AGENTS.md does not exist on this machine
+#   shared   several identities list this CWD; identity is ambiguous, so
+#            bulk wiring skips it (wire it by hand naming the identity)
+read_agents_roster() {
+  local agents_md="$shared_context_root/AGENTS.md"
+  local wire_repo="$shared_context_root/framework/bin/wire-repo.py"
+  [[ -f "$agents_md" ]] || return 0
+  command -v python3 >/dev/null 2>&1 || return 0
+
+  python3 - "$agents_md" "$wire_repo" <<'PY'
+import json, os, re, sys
+
+agents_md, wire_repo = sys.argv[1], sys.argv[2]
+
+# Single source of truth for the current version lives in wire-repo.py.
+framework_version = None
+try:
+    with open(wire_repo) as f:
+        match = re.search(r"^FRAMEWORK_VERSION\s*=\s*(\d+)", f.read(), re.M)
+        if match:
+            framework_version = int(match.group(1))
+except OSError:
+    pass
+
+row_re = re.compile(r"^\|\s*`([a-z0-9-]+)`\s*\|\s*`([^`]+)`\s*\|\s*(.*?)\s*\|\s*$")
+rows = []
+with open(agents_md) as f:
+    for line in f:
+        match = row_re.match(line.rstrip("\n"))
+        if match:
+            rows.append((match.group(1), match.group(2), match.group(3)))
+
+cwd_counts = {}
+for _, cwd, _role in rows:
+    cwd_counts[cwd] = cwd_counts.get(cwd, 0) + 1
+
+for identity, cwd, role in rows:
+    if cwd_counts[cwd] > 1:
+        state = "shared"
+    elif not os.path.isdir(cwd):
+        state = "absent"
+    else:
+        try:
+            with open(os.path.join(cwd, ".claude", "settings.local.json")) as f:
+                settings = json.load(f)
+        except Exception:
+            settings = {}
+        identity_ok = settings.get("shared_context_identity") == identity
+        version_ok = (
+            framework_version is None
+            or settings.get("shared_context_framework_version") == framework_version
+        )
+        state = "wired" if identity_ok and version_ok else "unwired"
+    print(f"{state}\t{identity}\t{cwd}\t{role}")
+PY
+}
+
+# "<wired>/<total> (<absent> absent, <shared> shared)" for the status summary.
+count_repos_wired() {
+  local wired=0 total=0 absent=0 shared=0 state rest
+  while IFS=$'\t' read -r state rest; do
+    [[ -z "$state" ]] && continue
+    total=$((total + 1))
+    case "$state" in
+      wired)  wired=$((wired + 1)) ;;
+      absent) absent=$((absent + 1)) ;;
+      shared) shared=$((shared + 1)) ;;
+    esac
+  done < <(read_agents_roster)
+  printf '%s/%s/%s/%s' "$wired" "$total" "$absent" "$shared"
+}
+
+# Write just `shared_context_framework_version` into a checkout, leaving every
+# other key alone. For CWDs hosting several identities, where full wiring would
+# have to guess which identity owns the checkout. Returns 0 if it changed
+# something, 1 if already current.
+sync_version_marker() {
+  local cwd="$1"
+  local version
+  version="$(sed -n 's/^FRAMEWORK_VERSION[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' \
+    "$shared_context_root/framework/bin/wire-repo.py" | head -1)"
+  [[ -n "$version" ]] || return 1
+  command -v python3 >/dev/null 2>&1 || return 1
+
+  python3 - "$cwd/.claude/settings.local.json" "$version" <<'PY'
+import json, os, sys
+path, version = sys.argv[1], int(sys.argv[2])
+try:
+    with open(path) as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        data = {}
+except Exception:
+    data = {}
+if data.get("shared_context_framework_version") == version:
+    sys.exit(1)
+data["shared_context_framework_version"] = version
+os.makedirs(os.path.dirname(path), exist_ok=True)
 with open(path, "w") as f:
     json.dump(data, f, indent=2)
     f.write("\n")
 PY
-  else
+}
+
+# Wire every rostered checkout that needs it, by shelling out to wire-repo.py.
+# One implementation of the wiring logic, still runnable standalone for a repo
+# that is not on the roster yet.
+write_repo_wiring() {
+  local wire_repo="$shared_context_root/framework/bin/wire-repo.py"
+  if [[ ! -f "$wire_repo" ]] || ! command -v python3 >/dev/null 2>&1; then
     printf "  %s%-7s%s %s%s%s\n" \
       "$color_red" "blocked" "$color_reset" \
-      "$color_dim" "(neither jq nor python3 available; add the PostToolUse hook by hand)" "$color_reset"
+      "$color_dim" "(wire-repo.py or python3 unavailable; wire repos by hand)" "$color_reset"
     return
   fi
 
-  printf "  %s%-7s%s %s%s%s\n" \
-    "$color_green" "add" "$color_reset" \
-    "$color_cyan" "PostToolUse $matcher -> $cmd" "$color_reset"
+  local state identity cwd role any=0
+  while IFS=$'\t' read -r state identity cwd role; do
+    [[ -z "$state" ]] && continue
+    any=1
+    case "$state" in
+      wired)
+        printf "  %s%-7s%s %s%s%s\n" \
+          "$color_dim" "skip" "$color_reset" \
+          "$color_dim" "$identity (already wired)" "$color_reset"
+        ;;
+      absent)
+        printf "  %s%-7s%s %s%s%s\n" \
+          "$color_dim" "skip" "$color_reset" \
+          "$color_dim" "$identity (CWD not on this machine: $cwd)" "$color_reset"
+        ;;
+      shared)
+        # The identity marker is genuinely ambiguous here — several identities
+        # share this checkout and the last writer would win. The *version*
+        # marker is not: both identities read the same artefact grammar, and
+        # leaving it stale makes the skip rule re-read README §7 (~4.7k tokens)
+        # on every session in this repo. Sync that much, skip the rest.
+        if sync_version_marker "$cwd"; then
+          printf "  %s%-7s%s %s%s%s\n" \
+            "$color_green" "version" "$color_reset" \
+            "$color_cyan" "$identity — version marker synced (identity left unset: shared CWD)" "$color_reset"
+        else
+          printf "  %s%-7s%s %s%s%s\n" \
+            "$color_dim" "skip" "$color_reset" \
+            "$color_dim" "$identity (version marker already current; identity is per-session via --as)" "$color_reset"
+        fi
+        ;;
+      unwired)
+        if python3 "$wire_repo" "$cwd" "$identity" "$role" >/dev/null 2>&1; then
+          printf "  %s%-7s%s %s%s%s\n" \
+            "$color_green" "wire" "$color_reset" \
+            "$color_cyan" "$identity -> $cwd" "$color_reset"
+        else
+          printf "  %s%-7s%s %s%s%s\n" \
+            "$color_red" "failed" "$color_reset" \
+            "$color_dim" "$identity — rerun: wire-repo.sh '$cwd' $identity" "$color_reset"
+        fi
+        ;;
+    esac
+  done < <(read_agents_roster)
+
+  if (( ! any )); then
+    printf "  %s%-7s%s %s%s%s\n" \
+      "$color_dim" "skip" "$color_reset" \
+      "$color_dim" "(no repos listed in AGENTS.md yet)" "$color_reset"
+  fi
+}
+
+# Re-stamp the canonical shared blocks into the command files. Runs before the
+# rest of apply so the symlinked commands pick up the current wording.
+write_command_blocks() {
+  local script="$shared_context_root/framework/bin/sync-command-blocks.mjs"
+  if [[ ! -f "$script" ]] || ! command -v node >/dev/null 2>&1; then
+    return
+  fi
+
+  local output status
+  output="$(node "$script" 2>&1)"
+  status=$?
+  if (( status != 0 )); then
+    printf "  %s%-7s%s %s%s%s\n" \
+      "$color_red" "blocked" "$color_reset" \
+      "$color_dim" "shared blocks: $output" "$color_reset"
+    return
+  fi
+  if [[ "$output" == Already* ]]; then
+    printf "  %s%-7s%s %s%s%s\n" \
+      "$color_dim" "skip" "$color_reset" \
+      "$color_dim" "$output" "$color_reset"
+  else
+    printf "  %s%-7s%s %s%s%s\n" \
+      "$color_green" "stamp" "$color_reset" \
+      "$color_cyan" "$output" "$color_reset"
+  fi
 }
 
 print_horizontal_rule() {
@@ -575,11 +845,41 @@ print_status_summary() {
     echo "  ${color_yellow}shared-context perms${color_reset} ${color_dim}${perm_state} enrolled (apply will add the missing ones)${color_reset}"
   fi
 
-  case "$(shared_context_hook_state)" in
-    installed) echo "  ${color_green}index hook${color_reset} ${color_dim}PostToolUse -> hook-render.sh registered${color_reset}" ;;
-    missing)   echo "  ${color_yellow}index hook${color_reset} ${color_dim}not registered (apply will add the PostToolUse hook)${color_reset}" ;;
-    *)         echo "  ${color_yellow}index hook${color_reset} ${color_dim}unknown (neither jq nor python3 available)${color_reset}" ;;
-  esac
+  local hook_state hook_set hook_total
+  hook_state="$(count_shared_context_hooks_set)"
+  hook_set="${hook_state%/*}"
+  hook_total="${hook_state#*/}"
+  if [[ "$hook_set" == "unknown" ]]; then
+    echo "  ${color_yellow}hooks${color_reset} ${color_dim}unknown (python3 not available)${color_reset}"
+  elif [[ "$hook_set" == "$hook_total" ]]; then
+    echo "  ${color_green}hooks${color_reset} ${color_dim}${hook_state} registered (index, lint, session-cursor)${color_reset}"
+  else
+    echo "  ${color_yellow}hooks${color_reset} ${color_dim}${hook_state} registered (apply will add the missing ones)${color_reset}"
+  fi
+
+  # Shared command blocks — a drifted copy is invisible from the command file
+  # itself, and the version skip-rule makes the stale copy authoritative.
+  if command -v node >/dev/null 2>&1 && [[ -f "$shared_context_root/framework/bin/sync-command-blocks.mjs" ]]; then
+    if node "$shared_context_root/framework/bin/sync-command-blocks.mjs" --check -q >/dev/null 2>&1; then
+      echo "  ${color_green}command blocks${color_reset} ${color_dim}shared blocks in sync${color_reset}"
+    else
+      echo "  ${color_yellow}command blocks${color_reset} ${color_dim}drifted — apply will re-stamp them${color_reset}"
+    fi
+  fi
+
+  local repo_state repo_wired repo_total repo_absent repo_shared repo_note
+  repo_state="$(count_repos_wired)"
+  IFS='/' read -r repo_wired repo_total repo_absent repo_shared <<<"$repo_state"
+  repo_note=""
+  (( repo_absent > 0 )) && repo_note+=", ${repo_absent} not on this machine"
+  (( repo_shared > 0 )) && repo_note+=", ${repo_shared} multi-identity (version only; identity per session)"
+  if (( repo_total == 0 )); then
+    echo "  ${color_dim}repos${color_reset} ${color_dim}none listed in AGENTS.md yet${color_reset}"
+  elif (( repo_wired + repo_absent + repo_shared == repo_total )); then
+    echo "  ${color_green}repos${color_reset} ${color_dim}${repo_wired}/${repo_total} wired${repo_note}${color_reset}"
+  else
+    echo "  ${color_yellow}repos${color_reset} ${color_dim}${repo_wired}/${repo_total} wired${repo_note} (apply will wire the rest)${color_reset}"
+  fi
 }
 
 # Menu data, shared by print_menu (full, with descriptions) and
@@ -646,6 +946,34 @@ print_status_detail() {
       echo "  ${color_dim}${untouched_entry}${color_reset}"
     done
   fi
+
+  print_repo_roster_detail
+}
+
+# Per-repo wiring state, listed under the file states in `status`.
+print_repo_roster_detail() {
+  local rows=()
+  while IFS= read -r line; do rows+=("$line"); done < <(read_agents_roster)
+  (( ${#rows[@]} == 0 )) && return
+
+  echo
+  echo "${color_bold}Repos in AGENTS.md${color_reset} ${color_dim}(apply wires the unwired ones):${color_reset}"
+  local row state identity cwd role state_color note
+  for row in "${rows[@]}"; do
+    IFS=$'\t' read -r state identity cwd role <<<"$row"
+    note=""
+    case "$state" in
+      wired)   state_color="$color_green" ;;
+      unwired) state_color="$color_yellow" ;;
+      shared)  state_color="$color_yellow"; note="$cwd" ;;
+      absent)  state_color="$color_dim";    note="$cwd" ;;
+      *)       state_color="$color_dim" ;;
+    esac
+    printf "  %-24s %s%-8s%s %s%s%s\n" \
+      "$identity" \
+      "$state_color" "$state" "$color_reset" \
+      "$color_dim" "$note" "$color_reset"
+  done
 }
 
 print_plan_detail() {
@@ -800,9 +1128,11 @@ apply_changes_to_destination() {
       "$color_dim" "$note" "$color_reset"
   done
 
+  write_command_blocks
   write_global_shared_context_root
   write_global_shared_context_permissions
   write_global_shared_context_hooks
+  write_repo_wiring
 
   echo
   echo "${color_bold}Applied ${color_green}${applied_count}${color_reset}${color_bold} change(s).${color_reset}"

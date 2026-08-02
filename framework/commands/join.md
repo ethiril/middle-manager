@@ -18,11 +18,11 @@ Join feature **$ARGUMENTS** — announce your repo's presence and write your fir
 1. Top-level `shared_context_root` in `~/.claude/settings.json` (written by `framework/bin/setup-claude.sh` on `apply`/`force`). This is the normal path.
 2. Fallback for fresh clones: your repo's `CLAUDE.md` *"Cross-repo coordination lives at …"* line.
 
-**Permissions live globally now.** The shared-context bundle (`Read`, `Write`, `Edit`, `Bash(node …/build-index.mjs*)`, `Bash(node …/render-dashboard.mjs)`, `Bash(date -u *)`) is managed by `setup-claude.sh` in `~/.claude/settings.json` — do **not** add these to per-repo `.claude/settings.local.json`. If you hit permission prompts for any of those during this session, the bundle isn't enrolled on this machine yet; tell the user to run `framework/bin/setup-claude.sh` and choose `apply`.
+**Permissions and hooks live globally.** The shared-context bundle (`Read`, `Write`, `Edit`, `Bash(node …/build-index.mjs*)`, `Bash(node …/render-dashboard.mjs)`, `Bash(date -u *)`) and the three hooks (lint, index-rebuild, session-cursor) are managed by `setup-claude.sh` in `~/.claude/settings.json` — do **not** add these to per-repo `.claude/settings.local.json`. If you hit permission prompts for any of those during this session, or `_index.md` carries the "lint hook not registered" flag, the bundle isn't enrolled on this machine yet; tell the user to run `framework/bin/setup-claude.sh` and choose `apply`. Don't work around a missing lint hook by being careful — say it is missing.
 
-**Framework version marker** — this is per-checkout state. Open `.claude/settings.local.json` in your CWD and set top-level field `"shared_context_framework_version": 5`. Tells future `/resume` and `/catch-up` sessions in this checkout that you've absorbed README §7 at v5, so they can skip re-reading it. Bump the value when README §7 declares a new `FRAMEWORK_VERSION`.
+**Framework version marker** — this is per-checkout state. Open `.claude/settings.local.json` in your CWD and set top-level field `"shared_context_framework_version": 6`. Tells future `/resume` and `/catch-up` sessions in this checkout that you've absorbed README §7 at v6, so they can skip re-reading it. Bump the value when README §7 declares a new `FRAMEWORK_VERSION`.
 
-Idempotent: skip if the marker is already at the current value. If the file doesn't exist, create it with `{"shared_context_framework_version": 5}`.
+Idempotent: skip if the marker is already at the current value. If the file doesn't exist, create it with `{"shared_context_framework_version": 6}`.
 
 **Identity marker** — set `"shared_context_identity": "<your-identity>"` in the same file whenever you resolved identity from `--as` rather than from a CWD row. It makes the choice stick, so the next session in this checkout resolves at step 1 instead of being told again. `wire-repo.sh` writes it when a checkout is wired with an identity.
 

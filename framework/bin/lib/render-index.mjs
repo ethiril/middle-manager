@@ -17,7 +17,7 @@ const RECENT_LOG_LIMIT = 15;
 const RECENT_DIGEST_LIMIT = 5;
 const RECENT_DECISION_LIMIT = 5;
 
-export function renderIndex(feature) {
+export function renderIndex(feature, { lintGap = null } = {}) {
   const generatedAt = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
   const lines = [];
 
@@ -28,18 +28,43 @@ export function renderIndex(feature) {
   lines.push('This is the entry point for /catch-up. Entries marked **superseded** are skipped by default; full audit reads them.');
   lines.push('');
 
+  // The derived-state block only renders when the snapshot is stale, and when
+  // it does it already carries latest-position and latest-digest-per-repo.
+  // Computing freshness once here lets the later sections skip what it covered
+  // instead of printing the same rows a second time.
+  const freshness = snapshotFreshness(feature);
+  const derived = feature.orchestrator && freshness.stale;
+
   appendMissionSection(lines, feature);
-  appendLifecycleFlagsSection(lines, feature);
+  appendLifecycleFlagsSection(lines, feature, lintGap);
   appendObligationsSection(lines, feature);
-  appendLatestCheckpointSection(lines, feature);
+  appendLatestCheckpointSection(lines, feature, freshness, derived);
   appendDecisionsSections(lines, feature);
   appendContractsSections(lines, feature);
   appendTicketsSections(lines, feature);
   appendRecentLogSection(lines, feature);
-  appendRecentDigestsSection(lines, feature);
-  appendRepoStatusesSection(lines, feature);
+  appendRecentDigestsSection(lines, feature, derived);
+  appendRepoStatusesSection(lines, feature, derived);
 
   return lines.join('\n');
+}
+
+// Obligation `refs:` are author-written and regularly carry trailing prose
+// ("…tfvars.json — deliberately not pre-emptive; those three carry no plakoya
+// block…"), which the comma split turns into enormous pseudo-refs. The ledger
+// keeps the full text; the index is a pointer, so it shows enough to find the
+// file and nothing more.
+const REF_DISPLAY_LIMIT = 3;
+const REF_LENGTH_LIMIT = 70;
+
+function formatRefs(refs) {
+  if (!refs?.length) return '';
+  const shown = refs.slice(0, REF_DISPLAY_LIMIT).map(ref => {
+    const trimmed = ref.length > REF_LENGTH_LIMIT ? `${ref.slice(0, REF_LENGTH_LIMIT).trimEnd()}…` : ref;
+    return `\`${trimmed}\``;
+  });
+  const overflow = refs.length - shown.length;
+  return ` · refs: ${shown.join(', ')}${overflow > 0 ? ` +${overflow} more` : ''}`;
 }
 
 function appendMissionSection(lines, feature) {
@@ -48,16 +73,34 @@ function appendMissionSection(lines, feature) {
     const summary = extractSummary({ fm: feature.mission.fm, body: feature.mission.body });
     lines.push(`- Status: \`${feature.mission.fm.status || 'unknown'}\``);
     if (summary) lines.push(`- ${summary}`);
+    // MISSION.md is append-only apart from its Amendments list, so this count
+    // is a complete change-detector for it. A cursor recording the same number
+    // has already absorbed the current MISSION and can skip re-reading a file
+    // that costs ~1.5k tokens on every resume.
+    lines.push(`- Amendments: ${missionAmendmentCount(feature)} — re-read MISSION.md only if your cursor's \`mission_amendments\` differs`);
   } else {
     lines.push('- (no MISSION.md)');
   }
   lines.push('');
 }
 
+function missionAmendmentCount(feature) {
+  const body = feature.mission?.body || '';
+  const section = extractSection(body, 'Amendments');
+  if (!section) return 0;
+  return extractBullets(section).length;
+}
+
 // Mechanical lifecycle flags: idle-while-active, blocked-on-human, and repos
 // resuming from a pre-pivot brief. Omitted entirely when nothing applies.
-function appendLifecycleFlagsSection(lines, feature) {
+function appendLifecycleFlagsSection(lines, feature, lintGap) {
   const flags = [];
+
+  // Machine state, not feature state, but it belongs at the top of the first
+  // file an agent reads: without lint, nothing downstream validates a write.
+  if (lintGap) {
+    flags.push(`**Lint hook not registered** — ${lintGap}. Artifact writes are going unvalidated. Ask the human to run \`framework/bin/setup-claude.sh\` and choose \`apply\`; say so rather than trying to self-enforce the formats.`);
+  }
 
   const idle = idleInfo(feature);
   if (idle) {
@@ -73,6 +116,9 @@ function appendLifecycleFlagsSection(lines, feature) {
         flags.push(`**${repo} needs a human**: ${stripHumanBlockerPrefix(blocker)}`);
       }
     }
+  }
+  for (const repo of feature.unparsedRepoStatuses || []) {
+    flags.push(`**${repo}'s latest status does not parse** — \`repos/${repo}/\` has a status file the positional grammar rejects (9 \`|\`-separated fields; README §7), so that repo is missing from derived state and its blockers are invisible. Owner: write a fresh valid \`<iso>Z.positional\`.`);
   }
   for (const brief of staleBriefs(feature)) {
     flags.push(`**${brief.repo} has a pre-pivot brief** — \`cursors/${brief.repo}/current.md\` predates \`log/${brief.newestPivot}\`; re-read the pivot before resuming`);
@@ -96,14 +142,30 @@ function appendObligationsSection(lines, feature) {
   const open = openObligations(feature);
   if (!open.length) return;
 
-  lines.push('## Open obligations (owed.dsl — promised writes not yet fulfilled)');
-  for (const obligation of open) {
-    const trigger = obligation.trigger ? ` · trigger: ${obligation.trigger}` : '';
+  // Human-gated lines are separated out: an agent re-reading "trigger: now" on
+  // a manually-triggered pipeline run every single resume, and never being able
+  // to action it, is noise that trains agents to skim the whole section.
+  const humanGated = open.filter(o => isHumanBlocker(o.trigger || ''));
+  const agentOwned = open.filter(o => !isHumanBlocker(o.trigger || ''));
+
+  const renderRow = (obligation) => {
+    const trigger = obligation.trigger
+      ? ` · trigger: ${stripHumanBlockerPrefix(obligation.trigger)}`
+      : '';
     const unblocked = obligation.unblocked ? ` · **TRIGGER FIRED ${obligation.unblocked.at} — actionable now**` : '';
-    const refs = obligation.refs.length ? ` · refs: ${obligation.refs.map(r => `\`${r}\``).join(', ')}` : '';
-    lines.push(`- **${obligation.repo}** owes: ${obligation.what}${trigger}${unblocked} · since ${obligation.at}${refs}`);
+    lines.push(`- **${obligation.repo}** owes: ${obligation.what}${trigger}${unblocked} · since ${obligation.at}${formatRefs(obligation.refs)}`);
+  };
+
+  if (agentOwned.length) {
+    lines.push('## Open obligations (owed.dsl — promised writes not yet fulfilled)');
+    agentOwned.forEach(renderRow);
+    lines.push('');
   }
-  lines.push('');
+  if (humanGated.length) {
+    lines.push('## Open obligations — waiting on the human (not agent-actionable)');
+    humanGated.forEach(renderRow);
+    lines.push('');
+  }
 }
 
 // When the snapshot has been overtaken by newer writes, the entry point is
@@ -124,10 +186,14 @@ function appendDerivedStateSection(lines, feature, freshness) {
   lines.push('');
 
   if (positionals.length) {
+    // Carries the filename so this is the *only* place latest positions are
+    // listed — the standalone "Repo statuses" section stands down when this
+    // block renders rather than repeating every row.
     lines.push('**Latest repo positions:**');
     for (const status of positionals) {
       const summary = extractSummary(status) || status.fm?.current_goal || '';
-      lines.push(`- **${status.repo}** · ${status.fm?.at || '?'}${summary ? ` — ${summary}` : ''}`);
+      const path = status.filename ? ` · \`repos/${status.repo}/${status.filename}\`` : '';
+      lines.push(`- **${status.repo}** · ${status.fm?.at || '?'}${path}${summary ? ` — ${summary}` : ''}`);
       const blockedOn = Array.isArray(status.fm?.blocked_on) ? status.fm.blocked_on.filter(Boolean) : [];
       for (const blocker of blockedOn) lines.push(`  - blocked on: ${blocker}`);
     }
@@ -153,9 +219,8 @@ function appendDerivedStateSection(lines, feature, freshness) {
   }
 }
 
-function appendLatestCheckpointSection(lines, feature) {
-  const freshness = snapshotFreshness(feature);
-  if (feature.orchestrator && freshness.stale) {
+function appendLatestCheckpointSection(lines, feature, freshness, derived) {
+  if (derived) {
     appendDerivedStateSection(lines, feature, freshness);
     lines.push('## Stale snapshot (superseded by newer writes — see derived state above)');
   } else {
@@ -363,11 +428,19 @@ function appendRecentLogSection(lines, feature) {
   lines.push('');
 }
 
-function appendRecentDigestsSection(lines, feature) {
-  const digests = (feature.browse?.digest || []).slice(0, RECENT_DIGEST_LIMIT);
+function appendRecentDigestsSection(lines, feature, derived) {
+  let digests = (feature.browse?.digest || []).slice(0, RECENT_DIGEST_LIMIT);
+
+  // The derived block already printed the newest digest per repo. Listing them
+  // again here is pure duplication — keep only the older ones, which is the
+  // history this section exists for.
+  if (derived) {
+    const shownAbove = new Set(deriveCurrentState(feature).digests.map(d => d.filename));
+    digests = digests.filter(digest => !shownAbove.has(digest.filename));
+  }
   if (!digests.length) return;
 
-  lines.push(`## Recent digests (last ${digests.length}, newest first)`);
+  lines.push(`## ${derived ? 'Earlier digests' : 'Recent digests'} (last ${digests.length}, newest first)`);
   for (const digest of digests) {
     const summary = extractSummary(digest);
     const at = digest.fm.at || digest.ts || '?';
@@ -377,7 +450,11 @@ function appendRecentDigestsSection(lines, feature) {
   lines.push('');
 }
 
-function appendRepoStatusesSection(lines, feature) {
+function appendRepoStatusesSection(lines, feature, derived) {
+  // Identical content to the derived block's "Latest repo positions", which
+  // now carries the filename too. Only one of the two ever renders.
+  if (derived) return;
+
   const repos = feature.browse?.repos || {};
   const repoKeys = Object.keys(repos).sort();
   if (!repoKeys.length) return;

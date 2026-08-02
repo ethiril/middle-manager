@@ -7,7 +7,9 @@ Bootstrap new feature **$ARGUMENTS** as a *workshop*: scaffold instantly, then w
 
 **Arguments.** `$ARGUMENTS` is `<slug> [--light] [--as <identity>]`. The first token is the feature slug, so every `features/$ARGUMENTS/` path below means `features/<slug>/`. Flags may come in either order; `--as <identity>` overrides identity resolution for this session (README §1).
 
-**Format note (see README §7, v5):** `log/`, `repos/`, `contracts/` use compact formats; filename timestamps carry the `Z` suffix (`date -u +"%Y-%m-%dT%H-%M-%SZ"`). Everything else (MISSION, decisions, digest, orchestrator, cursor) is YAML+body.
+<!-- shared:format-note -->
+**Format note (≈ README §7, v6):** Logs are per-event DSL files in `log/` — `<iso>Z-<repo>-<slug>.dsl`, whole file one line: `from > to [kind] @at: summary | refs: … | body`. Ack slugs use `-ak-`, pivots `-pv-`; a targeted single-recipient `[ak]` may carry a body, broadcast `> all [ak]` sweeps stay body-less. Kinds are `cc q a fy bl pv ch ak tk` plus `dv` — a human directive quoted verbatim, `<self> > all`, never acked. Repo statuses are `<iso>Z.positional`, 9 `|`-separated fields. Contracts are `<iso>Z-<repo>-v<X.Y.Z>.dsl`, or md+YAML at the same stem with `.md` when the surface is too large for one line. Rolling files: `owed.dsl` at the feature root holds **open lines only** (`<iso> <repo> owes: … | trigger: … | refs: …`; resolve by appending ` | done: <iso> refs: <file>`, cancel with ` | done: <iso> refs: cancelled — <reason>`, mark a fired-but-unwritten trigger with ` | unblocked: <iso> refs: …`; `trigger: human: …` marks a line only the human can release) — resolved lines are swept into `owed.done.dsl` by the index builder, which only `/audit` reads and nobody writes by hand. Per-repo `touched.dsl` is `path | @iso: desc | keywords: …`. Filename stamps come from `date -u +"%Y-%m-%dT%H-%M-%SZ"` — never hand-composed; lint rejects a stamp more than 2 minutes ahead. Legacy `*.md`+YAML and Z-less filenames still parse.
+<!-- /shared:format-note -->
 
 **Light mode** (`--light` flag, or auto-selected at wrap-up when `## Repos involved` lists exactly one **participating identity** — count identities, not repos, since several may share one): single-participant features skip the multi-repo ceremony — no positional, no orchestrator snapshot, no join announcement. The retro measured ~5:1 boilerplate-to-content for single-repo features under the full scaffold. A later `/join` upgrades a light feature to the full scaffold.
 
@@ -30,11 +32,11 @@ Do this immediately on invocation. No `AskUserQuestion`, no prose-with-the-user.
 1. Top-level `shared_context_root` in `~/.claude/settings.json` (written by `framework/bin/setup-claude.sh` on `apply`/`force`). This is the normal path.
 2. Fallback for fresh clones: your repo's `CLAUDE.md` *"Cross-repo coordination lives at …"* line.
 
-**Permissions live globally now.** The shared-context bundle (`Read`, `Write`, `Edit`, `Bash(node …/build-index.mjs*)`, `Bash(node …/render-dashboard.mjs)`, `Bash(date -u *)`) is managed by `setup-claude.sh` in `~/.claude/settings.json` — do **not** add these to per-repo `.claude/settings.local.json`. If you find they're missing on this machine (you'll see permission prompts during this session), tell the user to run `framework/bin/setup-claude.sh` and choose `apply`.
+**Permissions and hooks live globally.** The shared-context bundle (`Read`, `Write`, `Edit`, `Bash(node …/build-index.mjs*)`, `Bash(node …/render-dashboard.mjs)`, `Bash(date -u *)`) and the three hooks (lint, index-rebuild, session-cursor) are managed by `setup-claude.sh` in `~/.claude/settings.json` — do **not** add these to per-repo `.claude/settings.local.json`. If you find them missing on this machine (permission prompts during this session, or the `_index.md` "lint hook not registered" flag), tell the user to run `framework/bin/setup-claude.sh` and choose `apply`. Don't work around a missing lint hook by being careful — say it is missing, because nothing downstream will catch what it would have caught.
 
-**Framework version marker** — this is per-repo state. Open `.claude/settings.local.json` in your CWD and set top-level field `"shared_context_framework_version": 5`. Tells future `/resume` and `/catch-up` sessions in this repo that you've absorbed README §7 at v5.
+**Framework version marker** — this is per-repo state. Open `.claude/settings.local.json` in your CWD and set top-level field `"shared_context_framework_version": 6`. Tells future `/resume` and `/catch-up` sessions in this repo that you've absorbed README §7 at v6.
 
-Idempotent: skip if the marker is already at the current value. If the file doesn't exist, create it with `{"shared_context_framework_version": 5}`.
+Idempotent: skip if the marker is already at the current value. If the file doesn't exist, create it with `{"shared_context_framework_version": 6}`.
 
 ### 1b. Scaffold folders + empty MISSION
 
@@ -149,6 +151,7 @@ Let them lead. Don't impose a decomposition.
 Things to probe (when relevant — not a checklist to march through):
 
 - **Repo decomposition** — which existing repos touch this; whether anything new needs to be stood up.
+- **Pattern donor** — *ask this explicitly*: "is there an existing service we should be copying here — one that already solves this shape?" Almost every feature has one, and finding it late is expensive. On `move-plakoya-to-ecs` the answer was `subscriptions-gateway`; it surfaced on day two, and reading its terraform immediately falsified the premise behind two already-built ADRs, costing a pivot, a terraform rebuild and roughly fifteen log entries of cross-repo confusion. Record the answer in `## Repos involved` as a `pattern donor: <repo> — <what to copy>` line so every joining repo reads it at `/join` instead of re-deriving it. Three separate repos independently re-audited that same donor because the answer lived nowhere.
 - **Contract surfaces** — what APIs/queues/jobs need to exist between repos. Doesn't need a spec yet, just identification.
 - **Decision points** — known choices that need an ADR (e.g. "JWT vs session", "polling vs push").
 - **Unknowns** — what they're genuinely unsure about. These become initial `[q]` log entries or `decisions/` placeholders.

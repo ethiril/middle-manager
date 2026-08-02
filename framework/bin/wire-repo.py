@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """One-shot repo wiring for shared-context participation.
 
+**Prefer `setup-claude.sh`.** It is the single setup entry point: it reconciles
+the whole AGENTS.md roster and calls this script for every checkout that needs
+wiring, alongside the command symlinks and the global settings. Run this
+directly only to wire a repo that is not on the roster yet — the first time a
+new repo or a fresh git worktree joins.
+
 Wires a single repo so its agents can write into the shared-context features
 tree without per-file approval prompts and so the orchestrator dashboard sees
 the repo. Idempotent — re-running is safe and prints what it would (re)do.
@@ -8,10 +14,11 @@ the repo. Idempotent — re-running is safe and prints what it would (re)do.
 Performs four edits, in order, against an already-checked-out repo:
 
   1. <repo>/.claude/settings.local.json
-       permissions.allow + hooks (PreToolUse Write|Edit|Bash → hook-lint.sh;
-       PostToolUse Write|Edit → hook-render.sh, skipped when setup-claude.sh
-       already registered it globally; SessionEnd → hook-session-cursor.sh)
-       + identity marker + framework version marker.
+       permissions.allow + identity marker + framework version marker, plus
+       any of the three hooks (PreToolUse → hook-lint.sh, PostToolUse →
+       hook-render.sh, SessionEnd → hook-session-cursor.sh) that setup-claude.sh
+       has not already registered globally. Normally it has, so no local hook
+       entry is written — wiring one in both places runs it twice per write.
   2. <repo>/CLAUDE.md
        Appends a one-line pointer at "Cross-repo coordination lives at …"
        if not already present. Creates the file if it doesn't exist.
@@ -52,7 +59,7 @@ from typing import Any
 # Resolved once. Layout assumption: framework/bin/wire-repo.py.
 SCRIPT_PATH = Path(__file__).resolve()
 SHARED_CONTEXT_ROOT = SCRIPT_PATH.parent.parent.parent
-FRAMEWORK_VERSION = 5
+FRAMEWORK_VERSION = 6
 
 # Hook payloads applied to a repo's settings.local.json. The matcher / command
 # pairs are stable across repos; only SHARED_CONTEXT_ROOT varies.
@@ -96,16 +103,22 @@ def has_broader_perm(allow_list: list[str], pattern: str) -> bool:
     return "*" in allow_list
 
 
-def hook_registered_globally(command: str) -> bool:
-    """Is `command` already a PostToolUse hook in the user's global settings?"""
-    global_settings = Path.home() / ".claude" / "settings.json"
+def hook_registered_globally(event: str, command: str) -> bool:
+    """Is `command` already registered under `event` in the user's global settings?
+
+    Matches on the command path alone, ignoring the matcher — a machine that
+    wired it by hand with a different matcher still counts as enrolled.
+    """
+    global_settings = Path(
+        os.environ.get("CLAUDE_SETTINGS_FILE", Path.home() / ".claude" / "settings.json")
+    )
     if not global_settings.is_file():
         return False
     try:
         data = json.loads(global_settings.read_text() or "{}")
     except json.JSONDecodeError:
         return False
-    entries = data.get("hooks", {}).get("PostToolUse", [])
+    entries = data.get("hooks", {}).get(event, [])
     if not isinstance(entries, list):
         return False
     return any(
@@ -144,43 +157,46 @@ def patch_settings_local(repo_dir: Path, identity: str) -> bool:
             mutated = True
 
     # ---- hooks ----
+    #
+    # `setup-claude.sh` registers all three globally in ~/.claude/settings.json,
+    # which covers every repo including this one, so the normal outcome here is
+    # three "covered globally" lines and no local entries. Wiring a hook locally
+    # as well would just run it twice per write. We still write the ones the
+    # global registration is missing — an older machine, or a setup that skipped
+    # step 1 — so a repo is never left unenforced.
     hooks = data.setdefault("hooks", {})
     lint_cmd = f"{SHARED_CONTEXT_ROOT}/{LINT_HOOK_RELATIVE}"
-    render_cmd = f"{SHARED_CONTEXT_ROOT}/{RENDER_HOOK_RELATIVE}"
 
     # v4.1: lint also guards Bash artifact writes and owed.dsl Edits. Migrate
     # any pre-existing Write-only lint entry to the broader matcher.
     if remove_hook(hooks, "PreToolUse", matcher="Write", command=lint_cmd):
         info("removed legacy PreToolUse(Write) → hook-lint.sh entry")
         mutated = True
-    if upsert_hook(hooks, "PreToolUse", matcher="Write|Edit|Bash", command=lint_cmd):
-        info("added PreToolUse(Write|Edit|Bash) → hook-lint.sh")
-        mutated = True
-    else:
-        info("PreToolUse(Write|Edit|Bash) → hook-lint.sh already wired")
 
-    # The index-rebuild hook. `setup-claude.sh` registers it globally in
-    # ~/.claude/settings.json, which covers every repo including this one — so
-    # wiring it here as well would just run the build twice per write. Only add
-    # it when the global registration is absent (older machine, or a setup that
-    # skipped step 1). An existing local entry is left alone either way.
-    if hook_registered_globally(render_cmd):
-        info("PostToolUse → hook-render.sh covered globally (~/.claude/settings.json); not duplicating")
-    elif upsert_hook(hooks, "PostToolUse", matcher="Write|Edit", command=render_cmd):
-        info("added PostToolUse(Write|Edit) → hook-render.sh")
-        mutated = True
-    else:
-        info("PostToolUse(Write|Edit) → hook-render.sh already wired")
+    hook_specs = [
+        ("PreToolUse", "Write|Edit|Bash", LINT_HOOK_RELATIVE, "hook-lint.sh"),
+        ("PostToolUse", "Write|Edit", RENDER_HOOK_RELATIVE, "hook-render.sh"),
+        ("SessionEnd", None, SESSION_CURSOR_HOOK_RELATIVE, "hook-session-cursor.sh"),
+    ]
+    for event, matcher, relative, label in hook_specs:
+        command = f"{SHARED_CONTEXT_ROOT}/{relative}"
+        if hook_registered_globally(event, command):
+            info(f"{event} → {label} covered globally (~/.claude/settings.json); not duplicating")
+            continue
+        if matcher is None:
+            added = upsert_matcherless_hook(hooks, event, command=command)
+        else:
+            added = upsert_hook(hooks, event, matcher=matcher, command=command)
+        if added:
+            info(f"added {event} → {label} locally (not registered globally)")
+            mutated = True
+        else:
+            info(f"{event} → {label} already wired locally")
 
-    # Auto-cursor safety net: writes a shadow cursor when a session ends
-    # without /handoff. Zero-token (runs after the model is gone) and inert
-    # unless diagnostics-mode traces exist, so it's safe to wire by default.
-    cursor_cmd = f"{SHARED_CONTEXT_ROOT}/{SESSION_CURSOR_HOOK_RELATIVE}"
-    if upsert_matcherless_hook(hooks, "SessionEnd", command=cursor_cmd):
-        info("added SessionEnd → hook-session-cursor.sh")
-        mutated = True
-    else:
-        info("SessionEnd → hook-session-cursor.sh already wired")
+    # Drop the key entirely rather than leaving `"hooks": {}` behind, which
+    # reads as "hooks were considered and there are none".
+    if not hooks:
+        data.pop("hooks", None)
 
     # ---- identity marker ----
     # Per checkout, so a repo hosting several identities — one per module, one

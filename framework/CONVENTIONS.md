@@ -103,11 +103,14 @@ unchanged_from_prev: [where-each-repo-stands, decisions-made, next-up]
 
 Use when the previous snapshot is < 1h old AND only acks/cursors/inbox chatter happened since.
 
-- Set `delta_of:` to the previous snapshot's filename.
-- Set `unchanged_from_prev:` to the slugs of sections that haven't changed. The render script inlines those verbatim from the prior snapshot.
+- **Re-list `orchestrator/` immediately before writing, and set `delta_of:` to the newest file in it.** Not the one you read at session start — under concurrency a peer will have written one since, and a delta whose parent is not the latest forks the chain. On one feature five snapshots landed in 22 minutes with `delta_of:` pointing at three different parents, so "latest snapshot is your checkpoint" stopped having a single answer.
+- **If that newest snapshot already covers your session's news, do not write one at all.** A snapshot that restates its predecessor is pure cost. Two of those five were near-duplicates written minutes apart by different repos, and one of them told the human to action something that had been resolved an hour earlier.
+- Set `unchanged_from_prev:` to the slugs of sections that haven't changed. The render script inlines those verbatim from the prior snapshot, so **the slugs must match the prior snapshot's headings exactly** — invent a new heading and the inlining silently drops it.
 - Include only sections that genuinely changed (usually `Headline`, `What shipped`, moved `Open for the human` items).
 - Total body ≤ 150 words.
 - Don't write deltas of deltas more than two hops deep — reset by writing a full snapshot.
+
+**A snapshot must not paraphrase another repo's mechanism.** Reference the file and quote its own words, or say nothing. A single snapshot line describing `/internal/*` as "contained by a deny-by-default ALB path allow-list" — a mechanism that did not exist — was picked up by two repos as fact and took three rounds of cross-repo correction to unwind. Snapshots are trusted precisely because they are synthesis, which is what makes a confident wrong sentence expensive.
 
 ---
 
@@ -185,12 +188,24 @@ What the lint checks:
 - **Positional repo-status schema** — every `.positional` file must have exactly 9 `|`-separated fields, and its first field (the `repo:`) must match the `<repo>` segment of its path. Catches "wrote into another repo's `repos/<them>/`" and missing-pipe parse errors before the dashboard silently drops the row.
 - **Cursor frontmatter shape** — `cursors/<repo>/current.md` must declare all required keys (`type`, `repo`, `at`, `last_checkpoint_read`, `last_log_read`, `last_pivot_read`, `contracts_synced`, `last_decision_read`); null values are fine for the `last_*` keys, but `contracts_synced` must be a **map** — `{}` when empty, else `api: filename` lines (never a list). The `repo:` value must match the path segment.
 - **Canonical filenames (v4)** — timestamped artefacts start with a Z-suffixed UTC stamp (`YYYY-MM-DDTHH-MM-SSZ-`); kind-coded log slugs use the kind code (`-ak-`, `-pv-`; `-ack-`/`-pivot-` rejected) and must match the inline `[kind]` tag.
+- **No future timestamps** — a filename stamp more than 2 minutes ahead of wall-clock UTC is rejected as fabricated. Agents pattern-generate plausible stamps instead of calling `date -u`; because sorting and cursors both key on the stamp, a future-stamped file is invisible to any peer whose cursor has moved past it.
 - **Single log grammar (v4)** — a log `.dsl` file is exactly one `from > to [kind] @at: …` line; multi-line `ev:/at:/fr:/to:` block forms are rejected.
 - **Ack split (v5)** — a broadcast `> all [ak]` sweep must be body-less; only a targeted single-recipient `[ak]` may carry a body.
 - **Digest frontmatter (v4)** — `author:` (or legacy `repo:`) and `summary:` required; `summary:` single-line only (no `>` block scalars).
 - **Decisions are `.md` (v5)** — a `.dsl` file under `decisions/` is always rejected; `.dsl` is reserved for the compact one-line formats.
 - **Contract versions (v5)** — `contracts/<api>/*.dsl` must be the one-line grammar (`name@version [status] … by <author>: …`) with a canonical `<iso>Z-<repo>-v<X.Y.Z>.dsl` filename; YAML-in-`.dsl` is rejected.
 - **Obligation ledger** — each `owed.dsl` line parses as `<iso> <repo> owes: … | trigger: … | refs: …` and names a `trigger:`; labelled sections are the closed set `trigger:`/`refs:`/`unblocked:`/`done:` (v5). Whole-line `Edit`s to `owed.dsl` are checked too.
+
+**When you are over budget, the fix is almost never a shorter sentence — it is a different artifact.** Budgets differ because audiences differ: a `log/` body is read by *every* participating repo on its next resume, while a `digest/` is read by the next agent in *your* repo and gets four times the room. So:
+
+| You wrote                                        | Where it belongs                                                                 |
+|--------------------------------------------------|----------------------------------------------------------------------------------|
+| A long technical analysis others must act on      | `decisions/` ADR (300 words) + a `[ch]`/`[fy]` one-liner pointing at it            |
+| A long account of your own session's work         | `digest/` (800 words) + a short `[ch]` if peers need to know it happened           |
+| Machine-readable evidence (mutation ledgers, …)   | A labelled data section (`mutations:`) — exempt from the prose budget              |
+| Reasoning only your repo will ever need           | Your repo — a code comment, a commit message. Not shared-context at all            |
+
+On one feature, half of all log entries ran over the 200-word budget, several past 500, because analysis that belonged in an ADR was pasted into a `[ch]`. Every other repo paid to read it on every resume.
 
 **Opt-out for genuinely oversize artifacts** (e.g. an RFC-shaped `ask`): make the first non-blank body line, immediately after the frontmatter:
 

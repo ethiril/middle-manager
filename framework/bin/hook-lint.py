@@ -20,6 +20,7 @@ line (after any frontmatter) of the file being written.
 
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import re
@@ -54,6 +55,10 @@ def classify(path: Path, features_root: Path) -> str | None:
     # features/<slug>/owed.dsl (rolling ledger at the feature root)
     if len(parts) == 2 and parts[1] == "owed.dsl":
         return "owed"
+    # features/<slug>/owed.done.dsl — generated; the index builder sweeps
+    # resolved lines here and agents never write it.
+    if len(parts) == 2 and parts[1] == "owed.done.dsl":
+        return "owed-archive"
     # features/<slug>/<bucket>/...
     if len(parts) < 3:
         return None
@@ -142,13 +147,16 @@ def dsl_log_body_words(line: str) -> int:
     segments = [s.strip() for s in re.split(r"\s*\|\s*", after_colon)]
     if not segments:
         return 0
-    # Drop labelled refs:/supersedes: segments; keep the first (summary) and
-    # any trailing non-labelled segments as body candidates.
+    # Drop labelled data segments; keep the first (summary) and any trailing
+    # non-labelled segments as body candidates. `mutations:` is data, not prose
+    # — a /tighten ledger is a machine-readable list of killed mutants, and
+    # counting it as body made honest entries look three times over budget.
+    # The word budget exists to cap prose a peer has to read.
     body_segments = []
     for idx, seg in enumerate(segments):
         if idx == 0:
             continue  # summary doesn't count toward body budget
-        if re.match(r"^(refs|supersedes):", seg, re.IGNORECASE):
+        if re.match(r"^(refs|supersedes|mutations):", seg, re.IGNORECASE):
             continue
         body_segments.append(seg)
     if not body_segments:
@@ -289,6 +297,49 @@ def validate_z_timestamp(filename: str) -> str | None:
             'Generate with: date -u +"%Y-%m-%dT%H-%M-%SZ".'
         )
     return None
+
+
+# A stamp this far ahead of the clock is a fabricated one, not clock skew.
+FUTURE_STAMP_TOLERANCE_SECONDS = 120
+
+
+def validate_stamp_not_future(filename: str) -> str | None:
+    """Reject a filename stamp meaningfully ahead of wall-clock UTC.
+
+    Agents pattern-generate plausible-looking timestamps instead of calling
+    `date -u`. On move-plakoya-to-ecs the last six log files were stamped 26 to
+    49 minutes ahead of when they were actually written. That is not cosmetic:
+    the whole protocol sorts by filename and cursors advance by stamp, so a file
+    written late but stamped early lands *behind* a cursor that has already
+    moved past it and is never read. Three crossed-wires incidents in that one
+    feature trace to a peer acting on a listing that did not include a file.
+    """
+    if filename.endswith(".superseded.md") or filename.endswith(".skipped.md"):
+        return None
+    match = re.match(r"^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})Z", filename)
+    if not match:
+        return None  # shape is validate_z_timestamp's job
+
+    date_part, hh, mm, ss = match.groups()
+    try:
+        stamped = datetime.datetime.strptime(
+            f"{date_part}T{hh}:{mm}:{ss}", "%Y-%m-%dT%H:%M:%S"
+        ).replace(tzinfo=datetime.timezone.utc)
+    except ValueError:
+        return "filename timestamp is not a real UTC instant."
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    drift = (stamped - now).total_seconds()
+    if drift <= FUTURE_STAMP_TOLERANCE_SECONDS:
+        return None
+
+    return (
+        f"filename timestamp is {int(drift // 60)} min ahead of the clock "
+        f"(now {now.strftime('%Y-%m-%dT%H-%M-%SZ')}). Don't compose timestamps "
+        'by hand — run: date -u +"%Y-%m-%dT%H-%M-%SZ". A future-stamped file '
+        "sorts ahead of writes that really came after it, and a peer whose "
+        "cursor has passed that stamp will never read it."
+    )
 
 
 # Kind-coded filename slugs use the kind code, and must match the inline tag.
@@ -605,6 +656,14 @@ def main() -> int:
     relpath = path.relative_to(shared_root) if shared_root in path.parents else path
 
     # Rolling ledger — grammar check only, no budget/identity machinery.
+    if artifact == "owed-archive":
+        return emit(
+            f"{rel_display}: owed.done.dsl is generated — the index builder sweeps "
+            "resolved lines into it. Resolve your line in owed.dsl by appending "
+            "`| done: <iso> refs: <file>`; the sweep moves it on the next build.",
+            mode,
+        )
+
     if artifact == "owed":
         for error in validate_owed_ledger(content):
             exit_codes.append(emit(f"{relpath}: {error}", mode))
@@ -634,6 +693,9 @@ def main() -> int:
         z_error = validate_z_timestamp(path.name)
         if z_error:
             schema_errors.append(z_error)
+        future_error = validate_stamp_not_future(path.name)
+        if future_error:
+            schema_errors.append(future_error)
 
     if artifact == "log-dsl":
         # One event per file — use the single non-blank line.
