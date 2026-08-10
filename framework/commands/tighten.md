@@ -7,10 +7,10 @@ Tighten the current branch's changes for feature **$ARGUMENTS**. Critical review
 
 **Hard rules — these are not suggestions.**
 
-- **Scope is the branch diff. Never the whole repo.** Compute once at start, never widen by discovery. Exactly two ways the pass may touch lines the branch didn't change: Phase 1's reuse consolidation, and a modularity split the human approves when prompted (Phase 2).
+- **Scope is the branch diff. Never the whole repo.** Compute once at start, never widen by discovery. Exactly two carve-outs let the pass touch lines the branch didn't change: Phase 1's reuse consolidation (autonomous, within the fan-out cap) and a Phase 2 modularity split (only ever with the human's explicit go-ahead via the prompt). Nothing else licenses an edit outside the diff.
 - **Refuse to start if the working tree is dirty.** Mutation step needs a clean revert.
 - **Don't invent tests where coverage is already adequate.** Filling a gap is fine; padding a test file because "more is better" is not.
-- **No backfill cleanup.** Don't refactor unchanged files you happen to notice. Stay in the diff. Two exceptions: Phase 1's reuse consolidation may touch the original it merges with, and Phase 2 may move untouched lines in a modularity split — the first is autonomous, the second only ever with the human's explicit go-ahead via the prompt. Nothing else licenses an edit outside the diff.
+- **No backfill cleanup.** Don't refactor unchanged files you happen to notice. Stay in the diff, except for the two carve-outs above.
 
 ### 1. Establish scope
 
@@ -25,29 +25,30 @@ If working tree is dirty: stop and tell the human. Don't `git stash` automatical
 
 If the diff is huge (> 50 changed files or > 5000 net LOC), surface that with `AskUserQuestion`: proceed full / scope to a subdirectory / abort. Default recommendation: scope down.
 
-Record the merge-base SHA and the changed-file list in memory. Every subsequent phase reads from this set only. Two additions are sanctioned: a file Phase 1's reuse consolidation edits joins the set (its consolidation edit gets the same Phase 3–4 treatment as any changed line), and files the pass itself creates (an extraction, an approved split) inherit membership — diff-owned lines keep their Phase 3–4 obligations wherever they land. Nothing else grows the set.
+Record the merge-base SHA and the changed-file list in memory. Every subsequent phase reads from this set only. It grows exactly two ways: a file the Phase 1 carve-out consolidates joins it, and files the pass itself creates (an extraction, an approved split) inherit membership. Either way, diff-owned lines keep their Phase 3–4 obligations wherever they land. Nothing else grows the set.
+
+**Re-check the size guard once Phase 1 is done.** The thresholds above are measured before consolidation grows the set. If the grown set crosses > 50 files or > 5000 net LOC, raise the same `AskUserQuestion` before Phase 3 starts — the added files carry full test-audit and mutation duty, and that cost is the human's call.
 
 ### 2. Phase 1 — Critical review (changed lines only)
 
-For each changed file, read the diff hunks and apply the rubric below. **Don't read the full file** — except when one of these holds, and then read it:
+For each changed file, read the diff hunks and apply the rubric below. **Read the file in full whenever the diff adds a new symbol to it** — a function, class, mapper, parser, formatter, or query — because the reuse check and the modularity judgement both need the surrounding surface. Hunks-only is for pure edits of existing code, and even then read further when:
 
 - A hunk references something outside it.
 - A changed function's body extends past the hunk.
-- The file is now big enough that modularity is in question (Phase 2). You cannot judge modularity from hunks; when it's in question, read.
-- The diff introduces a new function, class, mapper, parser, formatter, or query — the reuse check below needs the surrounding surface to know what already exists.
+- The file is already past ~300 lines, which puts modularity (Phase 2) in question. You cannot judge modularity from hunks.
 
 Flag:
 - Dead code: unused params, unreferenced helpers, vars assigned and never read.
 - Over-abstraction: a class/interface/helper introduced for one caller; a generic wrapper around one concrete use.
 - Defensive code for impossible cases: validation of values the type system already guarantees; error-handling for branches that can't be reached from internal callers.
 - Backwards-compat shims for code that hasn't shipped yet (renamed `_unused`, re-exports of removed types, `// removed` tombstones).
-- Comments that restate the code, narrate an obvious line, run longer than one line (doc blocks excepted — see the doctrine below), or point outward instead of explaining (ticket/PR/issue IDs, `see decision X`, links to shared-context or other external artifacts).
+- Comments that restate the code, narrate an obvious line, run longer than one sentence (doc blocks excepted — see the doctrine below), or point outward instead of explaining (ticket/PR/issue IDs, `see decision X`, links to shared-context or other external artifacts).
 - Premature config/feature-flag plumbing for behavior with no second caller.
 - Three+ near-duplicate lines that *could* be a helper, but only if the duplication is real and the helper has a clean name. (This is line-level duplication *inside* the diff. Duplicated *capabilities* across the repo are the reuse check below, which is not optional.)
 
-**Reuse check — mandatory.** Scope still governs what you *edit*; this is about what you *read*. "Does this already exist?" cannot be answered from the diff, so read as wide as the question needs.
+**Reuse check — mandatory.** Scope still governs what you *edit*; this is about what you *read*. "Does this already exist?" cannot be answered from the diff, so this check reads outside it — within the bound below, so that "mandatory" stays affordable enough to actually happen.
 
-For every new function, class, mapper, parser, formatter, query, extension, or test fixture the diff introduces, search the repo before accepting it — by name, by signature shape, and by a distinctive term from its body. Then classify:
+For every new function, class, mapper, parser, formatter, query, extension, or test fixture the diff introduces, search before accepting it — three ways (by name, by signature shape, and by a distinctive term from its body) over **the module the new code lands in plus the repo's shared/util surface**, not the whole repo. Widen past that only when one of the three searches lands a near-miss that looks like the real thing elsewhere. Then classify:
 
 | What you find | Verdict |
 |---|---|
@@ -57,20 +58,22 @@ For every new function, class, mapper, parser, formatter, query, extension, or t
 
 The bar is a *genuine semantic match*: would a change to the rule this code encodes have to be made in both places to stay correct? If yes, share it. If no, they're different things wearing the same shape.
 
-When consolidating pulls in an unchanged file, that's allowed here — it's the deliberate exception to "no backfill cleanup", because the alternative is shipping the duplication. Keep the edit to the consolidation itself; don't tidy the rest of the file you opened. The extracted shared core may live in a brand-new file when no existing home reads well — creating a file is never the scope violation. The pulled-in original joins the scope set (§1): consolidation touches shipped code, which is exactly what the test audit and mutation verification exist to guard.
+Consolidating an unchanged file is the Phase 1 carve-out: keep the edit to the consolidation itself, don't tidy the rest of the file you opened, and let the pulled-in original join the scope set (§1). The extracted shared core may live in a brand-new file when no existing home reads well — creating a file is never the scope violation.
+
+**Fan-out cap.** Consolidation rewrites *shipped* code, so it gets a ceiling the way splitting gets a prompt: if the wrap would edit **more than two files the branch didn't touch**, don't do it autonomously. Hold it, and raise the held candidates in one `AskUserQuestion` at the end of Phase 1 — per candidate, the duplication found, the files it would edit, and how much Phase 3–4 work that adds. Options: consolidate now / leave it and report. A decline is a report line, not a failure.
 
 Present findings as a tight list. For each item: file:line, one-sentence rationale, proposed change. Then apply the fixes — but bundle them as one commit-worthy change per file, not 30 micro-edits.
 
 **Comment doctrine.** Comments are the exception, not the default — engineers read code fine, so don't baby them. Keep a comment only when it explains a non-obvious *why*: a decision, constraint, or intent the code cannot show on its own. Every surviving comment obeys all three rules:
 
-1. **One sentence, one line**, directly above the code it explains. If it wraps, it's too long; if it needs a second sentence, the second sentence is explaining *what* — cut it.
+1. **One sentence**, directly above the code it explains. If it needs a second sentence, that second sentence is explaining *what* — cut it. (Soft-wrapping isn't the test; a sentence is.)
 2. **Self-contained.** The reason lives in the comment itself — never behind a pointer to a ticket, PR, issue, or shared-context decision.
 3. **Stated once**, where the decision physically lives. Don't echo a rationale across files.
 
 The shape to match:
 
 ```kotlin
-// Only compute extracted state if the journey has started
+// Null here means the journey hasn't started, not that the calculation failed.
 val calculatedState: ExtractedForecastState? = ...
 
 // Derive `now` from referenceDateTime so the fixed-clock test fixture stays authoritative.
@@ -91,12 +94,12 @@ These rules govern **production code and tests alike, in every language.** Don't
 
 - **One job per function.** If a function does two things, split it. See *Extraction* for how.
 - **Early returns over nesting.** Invert a guard rather than indenting past it. Four levels of indentation is a defect, not a style preference.
-- **Files stay modular.** A source file creeping past a few hundred lines, or holding more than one behaviour surface, wants splitting by concern — production files and test files equally. A test class covering several distinct behaviours splits into one class per behaviour surface, not one per source file.
-- Modularity is the one rubric hunks can't show you. If the diff adds to a file that's already large, read the file and judge it.
+- **Files stay modular.** A source file past **~300 lines**, or holding more than one behaviour surface, wants splitting by concern — production files and test files equally. A test class covering several distinct behaviours splits into one class per behaviour surface, not one per source file.
+- Modularity is the one rubric hunks can't show you. If the diff adds to a file already past ~300 lines, read the file and judge it.
 
 **Splitting a file: whose lines must move decides how far you go.**
 
-- **Only diff-owned lines need to move** — the branch's own additions are the separable concern (e.g. the diff bolted 120 lines of formatting helpers onto a service): extract them into a new file **autonomously**. That's placing new code well, not restructuring old code. Creating a file is never the scope violation; scope constrains edits to existing lines, not where new code lands.
+- **Only diff-owned lines need to move** — the branch's own additions are the separable concern (e.g. the diff bolted 120 lines of formatting helpers onto a service): extract them into a new file **autonomously**. That's placing new code well, not restructuring old code.
 - **Untouched lines would have to move** — the file was a grab-bag before this branch, or clean separation drags pre-existing code along: **don't split unprompted.** Collect every such candidate across the diff and raise them in one `AskUserQuestion` at the end of Phase 2 — never one prompt per file, and no prompt at all when there are no candidates. Per candidate give: current size, the concerns you'd separate, roughly how many untouched lines would move. Options: split now / extract only the branch's additions / leave it. A decline is a report line ("wants splitting by X/Y — declined this pass"), not a failure.
 - An approved split is a **move, not a rewrite**: bodies and signatures relocate verbatim (imports and visibility aside), the suite stays green afterward, and diff-owned lines keep their Phase 3–4 obligations wherever they land. Approval to split is not approval to also restructure what moved.
 
@@ -107,7 +110,7 @@ These rules govern **production code and tests alike, in every language.** Don't
 | The function has more than one responsibility | **Split it. Unconditional.** The extracted step needs no second caller to justify itself — it's justified by the parent becoming readable. Do not talk yourself out of this with the *leave-them-inline* row below. |
 | The diff duplicates logic that already exists elsewhere | **Share it** — Phase 1's reuse check already decided this. |
 | Several lines merely *look* similar | **Leave them inline**, unless there are already ≥2 real call sites *and* the shared thing has a clean name. Three similar lines inline beats a one-off wrapper. |
-| A single-use helper exists that adds no name worth having | **Inline it.** |
+| A helper **the diff introduced** has one call site and adds no name worth having | **Inline it.** A pre-existing helper stays put — it's outside the diff — unless the diff removed its last other caller, which makes it dead code (Phase 1). |
 
 Before inlining or deleting any helper, verify no other caller references it — including outside the diff. Typed languages surface a miss at compile time; in dynamic ones, grep before you cut.
 
@@ -139,7 +142,9 @@ A private helper is wrong when it's a public concept in hiding — not merely be
 
 **After edits:** run the repo's formatter and linter (e.g. `./gradlew ktlintFormat ktlintCheck`) plus the tests covering the touched code. Never leave a refactor that breaks the build.
 
-**Config-and-infra languages** (`.tf`, `.tfvars`, and similar): degraded mode — `fmt` + `validate` (defer to CI if the local toolchain is version-gated), review the plan-diff if one is available. Phases 3–4 are **n/a by design** — state that in the report; don't frame it as "skipped by request". For any other language not named above, apply the principles by hand and say so.
+**Config-and-infra languages** (`.tf`, `.tfvars`, and similar): degraded mode — `fmt` + `validate` (defer to CI if the local toolchain is version-gated), review the plan-diff if one is available. Phases 3–4 are **n/a by design** — state that in the report; don't frame it as "skipped by request".
+
+**Any other language** not named above: apply the principles by hand and say in the report that the language wasn't auto-handled.
 
 ### 4. Phase 3 — Test audit (changed files only)
 
@@ -193,7 +198,11 @@ One mutation per changed source file. Skip files with no executable changes (for
 
 If no test fails: that's a real gap. Add the minimum test that catches the mutation, then re-run with the mutation reapplied to confirm the new test fails, then revert again.
 
-Hard invariant: never leave a mutated line in the tree. If a mutation+test sequence is interrupted, re-apply the one-line revert from your mutation record — never `git checkout`/`git restore` the file wholesale: the tree also carries this pass's own uncommitted fixes, and a wholesale restore destroys them.
+Hard invariant: never leave a mutated line in the tree.
+
+**Write the mutation down before you apply it** — file, line number, and the exact before → after text — to a scratch file, not working memory alone. An interruption that costs you the record is precisely when you need it, and "interrupted" includes a compaction, a crash, or a `/clear`, not just a failed command.
+
+If a sequence is interrupted, re-apply the one-line revert from that record. **Never `git checkout`/`git restore` the file wholesale:** the tree also carries this pass's own uncommitted fixes, and a wholesale restore destroys them. If the record is gone, read `git diff -- <file>` — it shows this pass's fixes and the mutation side by side — identify the mutated line, and revert only that line by hand. Never commit or stash to make a restore safe; that's a human-only call.
 
 **The invariant covers running processes, not just the tree.** If a locally running service (a dev server, a Docker'd sibling repo, a JVM another repo's E2E calls) serves any file you mutated, restart it after the revert — a process started mid-mutation keeps serving the mutated class after the tree is clean, and the resulting phantom failure lands on someone else's desk. If you can't restart it, flag it prominently in the report and the log entry.
 
@@ -226,8 +235,8 @@ A `/tighten` on a branch that already has tighten `[ch]` entries is a **repeat p
 A short report — one short paragraph or a compact list, not a wall of text:
 
 - Merge-base + N files in scope.
-- Phase 1: <count> items flagged, <count> fixed. Reuse check: what you consolidated, and any similar-but-different pairs you deliberately left alone.
-- Phase 2: which files were restructured and which rule each change served (structure / modularity / extraction / naming / failure-handling / control-flow). Modularity prompt outcome if one was raised (per file: split / new-code-only / declined→follow-up). Plus rule violations you spotted **outside** the diff and deliberately did not fix (`file:line` + rule) — the human decides whether to follow up.
+- Phase 1: <count> items flagged, <count> fixed. Reuse check: what you consolidated, any similar-but-different pairs you deliberately left alone, and the fan-out prompt outcome if one was raised (per candidate: consolidated / left).
+- Phase 2: which files were restructured and which rule each change served (structure / modularity / extraction / naming / failure-handling / control-flow). Modularity prompt outcome if one was raised (per file: split / new-code-only / declined→follow-up). Plus rule violations you spotted **outside** the diff and deliberately did not fix (`file:line` + rule) — the ones you happened to see while reading for the checks above; don't go looking, that's widening by discovery.
 - Phase 3: per-file coverage verdict (`sufficient` / `gap-filled` / `no-test-target`), plus any test-isolation flags.
 - Phase 4: per-file mutation result (`✓ caught` / `✗ gap-found-and-filled`), and — on a repeat pass — the prior-ledger re-verification result.
 - Phase 5: changelog entry + version bump (or `n/a` — no changelog convention).
