@@ -18,11 +18,12 @@ One script. Run it after any change to the roster and it brings the whole machin
 ./framework/bin/setup-claude.sh
 ```
 
-It drops you into an interactive menu and nothing on disk changes until you hit `a` to apply or `f` to force. The other keys are `s` for per-file state, `p` for target paths, and `d` for diffs. On apply it:
+It drops you into an interactive menu and nothing on disk changes until you hit `a` to apply or `f` to force. The other keys are `s` for per-file state, `p` for target paths, `d` for diffs, and `u` for command updates. On apply it:
 
 - symlinks `framework/commands/*.md` into `~/.claude/commands/` so Claude Code picks them up in every CWD;
 - writes `shared_context_root`, the shared-context permission bundle, and the three hooks (lint, index-rebuild, session-cursor) into `~/.claude/settings.json`;
-- reads the [`AGENTS.md`](./AGENTS.md) roster and wires every listed checkout — identity marker, framework version marker, per-repo permissions, and a `CLAUDE.md` pointer line.
+- reads the [`AGENTS.md`](./AGENTS.md) roster and wires every listed checkout — identity marker, framework version marker, per-repo permissions, and a `CLAUDE.md` pointer line;
+- records a content hash per command in `~/.claude/shared-context-sync-state.json`, so the next run can tell you which commands changed since.
 
 **Adding a repo that isn't on the roster yet** is the one case that needs its own command, because only you can say what the repo is called and what it does:
 
@@ -33,6 +34,8 @@ It drops you into an interactive menu and nothing on disk changes until you hit 
 That adds the roster row; from then on `setup-claude.sh` keeps it in sync with everything else.
 
 It also re-stamps the shared command blocks (see below). Everything is idempotent, so re-running is always safe. Restart any open Claude sessions afterwards and that's the whole setup.
+
+> **Command updates.** Linked commands are symlinks, so an edit to `framework/commands/*.md` is live in every session the moment it lands — no apply, no prompt, no notice. `/tighten` changed materially under everyone who had already run this script and nobody was told. Startup now names every command that changed since your last apply (`updated`, `added`, `removed`), says whether each one is already reaching your sessions, and lists the commits behind the change; `u` reprints it, and `apply` acknowledges. Below that, the commands that are *not* what your sessions load are listed by name, not just counted.
 
 > **Shared command blocks.** Several slash commands have to state the artefact formats and the version skip-rule identically. Those paragraphs live once in [`framework/command-blocks.md`](./framework/command-blocks.md) and are stamped into the command files between `<!-- shared:… -->` markers by `framework/bin/sync-command-blocks.mjs` (run automatically on apply; `--check` fails on drift). Edit the canonical file, never the copies. Hand-maintained, they drifted immediately: a version bump reached three of five commands, and the other two went on telling agents "you're current, skip the spec" above a description of the previous version's formats.
 

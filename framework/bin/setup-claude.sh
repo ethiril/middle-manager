@@ -64,6 +64,7 @@ shared_context_root="${SHARED_CONTEXT_ROOT:-$(cd -- "$script_directory/../.." &&
 source_directory="$shared_context_root/framework/commands"
 destination_directory="${CLAUDE_COMMANDS_DIR:-$HOME/.claude/commands}"
 claude_settings_file="${CLAUDE_SETTINGS_FILE:-$HOME/.claude/settings.json}"
+sync_state_file="${SHARED_CONTEXT_SYNC_STATE_FILE:-$(dirname -- "$claude_settings_file")/shared-context-sync-state.json}"
 
 if [[ ! -d "$source_directory" ]]; then
   echo "source directory missing: $source_directory" >&2
@@ -156,6 +157,240 @@ reclassify_destination_state() {
       untouched_basenames+=("$destination_basename")
     fi
   done
+
+  reclassify_update_state
+}
+
+# ---- sync record ----
+#
+# The destination states above answer "is the link wired?", never "did the thing
+# on the other end of the link change?" — and because commands are symlinks, an
+# edit to framework/commands/tighten.md is live in every session the moment it
+# lands, with no apply run to announce it, which is how /tighten changed
+# materially under everyone who had already run this script.
+#
+# Apply stamps a content hash per command (plus the framework HEAD commit) into
+# $sync_state_file so the next run can name what changed since. Hashed rather
+# than mtime-compared so a `git pull` that rewrites a file to identical bytes
+# stays quiet, and rather than git-compared so a copied checkout still works.
+#
+# Indexes in source_hashes and update_states line up with source_files.
+#
+#   unchanged  hash matches the record
+#   updated    hash differs — the user has been running a different version
+#   added      command is not in the record at all (new since last sync)
+#   unknown    nothing to compare against (no record, or no hasher)
+
+source_hashes=()
+update_states=()
+dropped_command_names=()
+sync_state_present=0
+sync_state_synced_at=""
+sync_state_commit=""
+sync_state_root=""
+update_tracking_available=0
+
+# Truncated to 12 hex chars: this is a change detector, not a security boundary,
+# and the record stays readable.
+hash_command_file() {
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 -- "$1" | cut -c1-12
+  elif command -v sha256sum >/dev/null 2>&1; then
+    sha256sum -- "$1" | cut -c1-12
+  fi
+}
+
+# Emits "<kind>\t<key>\t<value>" rows: one "meta" row per record field, then one
+# "cmd" row per recorded command. Every row carries the value last and nothing
+# after it, because tab is IFS whitespace and an empty middle field would
+# collapse and shift each later field one slot left.
+# No output at all when the record is absent or unreadable, which the caller
+# reads as "never synced".
+read_sync_state() {
+  [[ -f "$sync_state_file" ]] || return 0
+  command -v python3 >/dev/null 2>&1 || return 0
+
+  python3 - "$sync_state_file" <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1]) as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        raise ValueError("not an object")
+except Exception:
+    sys.exit(0)
+
+commands = data.get("commands")
+if not isinstance(commands, dict):
+    commands = {}
+
+print("meta\troot\t%s" % data.get("shared_context_root", ""))
+print("meta\tsynced_at\t%s" % data.get("synced_at", ""))
+print("meta\tcommit\t%s" % data.get("framework_commit", ""))
+for name in sorted(commands):
+    print("cmd\t%s\t%s" % (name, commands[name]))
+PY
+}
+
+reclassify_update_state() {
+  source_hashes=()
+  update_states=()
+  dropped_command_names=()
+  sync_state_present=0
+  sync_state_synced_at=""
+  sync_state_commit=""
+  sync_state_root=""
+  update_tracking_available=0
+
+  if command -v python3 >/dev/null 2>&1 \
+    && { command -v shasum >/dev/null 2>&1 || command -v sha256sum >/dev/null 2>&1; }; then
+    update_tracking_available=1
+  fi
+
+  local recorded_names=() recorded_hashes=()
+  local row_kind row_key row_value
+  if (( update_tracking_available )); then
+    while IFS=$'\t' read -r row_kind row_key row_value; do
+      case "$row_kind" in
+        meta)
+          sync_state_present=1
+          case "$row_key" in
+            root)      sync_state_root="$row_value" ;;
+            synced_at) sync_state_synced_at="$row_value" ;;
+            commit)    sync_state_commit="$row_value" ;;
+          esac
+          ;;
+        cmd)
+          recorded_names+=("$row_key")
+          recorded_hashes+=("$row_value")
+          ;;
+      esac
+    done < <(read_sync_state)
+  fi
+
+  local index name recorded recorded_index
+  for index in "${!source_files[@]}"; do
+    name="$(basename "${source_files[$index]}")"
+
+    if (( ! update_tracking_available )); then
+      source_hashes+=("")
+      update_states+=("unknown")
+      continue
+    fi
+
+    source_hashes+=("$(hash_command_file "${source_files[$index]}")")
+
+    if (( ! sync_state_present )); then
+      update_states+=("unknown")
+      continue
+    fi
+
+    recorded=""
+    for recorded_index in "${!recorded_names[@]}"; do
+      if [[ "${recorded_names[$recorded_index]}" == "$name" ]]; then
+        recorded="${recorded_hashes[$recorded_index]}"
+        break
+      fi
+    done
+
+    if [[ -z "$recorded" ]]; then
+      update_states+=("added")
+    elif [[ "$recorded" == "${source_hashes[$index]}" ]]; then
+      update_states+=("unchanged")
+    else
+      update_states+=("updated")
+    fi
+  done
+
+  for recorded_index in "${!recorded_names[@]}"; do
+    name="${recorded_names[$recorded_index]}"
+    if [[ ! -f "$source_directory/$name" ]]; then
+      dropped_command_names+=("$name")
+    fi
+  done
+}
+
+count_update_state() {
+  local wanted="$1" total=0 state
+  for state in "${update_states[@]}"; do
+    [[ "$state" == "$wanted" ]] && total=$((total + 1))
+  done
+  printf '%s' "$total"
+}
+
+# Everything that moved under the user since the last sync, in one number.
+count_changed_commands() {
+  printf '%s' "$(( $(count_update_state updated) \
+    + $(count_update_state added) \
+    + ${#dropped_command_names[@]} ))"
+}
+
+# A symlink means the change is already reaching the user's sessions — which is
+# exactly why it needs announcing.
+describe_liveness() {
+  case "$1" in
+    in_sync)      printf 'live now — sessions already use the new version' ;;
+    copy_in_sync) printf 'live now via an identical copy — apply to link it' ;;
+    drift)        printf 'not live — link points elsewhere; apply' ;;
+    missing)      printf 'not live — apply will link it' ;;
+    copy_drift)   printf 'not live — local copy differs; force to take it' ;;
+    conflict)     printf 'not live — conflict at destination; fix by hand' ;;
+  esac
+}
+
+# Stamp the current source state as acknowledged — last in apply, so the record
+# only ever moves forward once the user has seen the report.
+write_sync_state() {
+  if (( ! update_tracking_available )); then
+    printf "  %-22s %s%s%s %s%s%s\n" \
+      "sync record" \
+      "$color_red" "blocked  " "$color_reset" \
+      "$color_dim" "(needs python3 and shasum; command updates cannot be tracked)" "$color_reset"
+    return
+  fi
+
+  local changed_count
+  changed_count="$(count_changed_commands)"
+
+  local timestamp framework_commit pairs=() index name
+  timestamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  framework_commit="$(git -C "$shared_context_root" rev-parse HEAD 2>/dev/null || true)"
+  # Re-hash rather than reusing the startup hashes: write_command_blocks runs
+  # earlier in the same apply and may have rewritten a command file, and a
+  # pre-stamp hash would report that command as "updated" on every later run.
+  for index in "${!source_files[@]}"; do
+    name="$(basename "${source_files[$index]}")"
+    pairs+=("$name=$(hash_command_file "${source_files[$index]}")")
+  done
+
+  python3 - "$sync_state_file" "$shared_context_root" "$timestamp" "$framework_commit" "${pairs[@]}" <<'PY'
+import json, os, sys
+path, root, synced_at, commit = sys.argv[1:5]
+commands = {}
+for pair in sys.argv[5:]:
+    # Split from the right: the digest is hex and never contains the separator,
+    # so this holds even for a command name that does.
+    name, _, digest = pair.rpartition("=")
+    commands[name] = digest
+data = {"shared_context_root": root, "synced_at": synced_at, "commands": commands}
+if commit:
+    data["framework_commit"] = commit
+os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+with open(path, "w") as f:
+    json.dump(data, f, indent=2, sort_keys=True)
+    f.write("\n")
+PY
+
+  local detail="(nothing had changed since the last one)"
+  if (( ! sync_state_present )); then
+    detail="(first record — future runs will report what changed)"
+  elif (( changed_count > 0 )); then
+    detail="($changed_count command update(s) acknowledged)"
+  fi
+  printf "  %-22s %s%s%s %s%s%s\n" \
+    "sync record" \
+    "$color_green" "stamp    " "$color_reset" \
+    "$color_dim" "$detail" "$color_reset"
 }
 
 # ---- color dispatchers ----
@@ -802,6 +1037,145 @@ print_horizontal_rule() {
 
 # ---- printers ----
 
+# Deliberately loud when there are updates: these are changes the user is
+# already running, not changes they can choose.
+print_update_summary_line() {
+  if (( ! update_tracking_available )); then
+    echo "  ${color_yellow}command updates${color_reset} ${color_dim}not tracked (needs python3 and shasum)${color_reset}"
+    return
+  fi
+
+  if (( ! sync_state_present )); then
+    echo "  ${color_yellow}command updates${color_reset} ${color_dim}no sync record yet — apply starts tracking ('u' for why this matters)${color_reset}"
+    return
+  fi
+
+  local updated_count added_count dropped_count changed_total
+  updated_count="$(count_update_state updated)"
+  added_count="$(count_update_state added)"
+  dropped_count="${#dropped_command_names[@]}"
+  changed_total=$((updated_count + added_count + dropped_count))
+
+  if (( changed_total == 0 )); then
+    echo "  ${color_green}command updates${color_reset} ${color_dim}none since your last sync (${sync_state_synced_at:-unknown})${color_reset}"
+  else
+    echo "  ${color_yellow}command updates${color_reset} ${color_dim}${updated_count} changed, ${added_count} new, ${dropped_count} removed since ${sync_state_synced_at:-your last sync} — 'u' for detail${color_reset}"
+  fi
+}
+
+# The notification the script previously never gave: which commands changed
+# under the user, whether those changes are already live, and which ones still
+# need an apply to reach their sessions.
+print_updates_detail() {
+  echo "${color_bold}Command updates${color_reset} ${color_dim}(framework/commands vs. your last sync):${color_reset}"
+
+  if (( ! update_tracking_available )); then
+    echo "  ${color_yellow}Not tracked on this machine.${color_reset} ${color_dim}Needs python3 and shasum (or sha256sum).${color_reset}"
+    return 0
+  fi
+
+  if (( ! sync_state_present )); then
+    echo
+    echo "  ${color_yellow}No sync record on this machine yet.${color_reset}"
+    echo "  ${color_dim}Commands are symlinks, so a framework edit reaches your sessions the"
+    echo "  moment it lands — no apply needed, and until now no notice either."
+    echo "  Run 'apply' to stamp a record; after that this screen names every"
+    echo "  command that changed since.${color_reset}"
+    print_out_of_sync_detail
+    return 0
+  fi
+
+  echo "  ${color_dim}last sync ${sync_state_synced_at:-unknown}${sync_state_commit:+ at commit ${sync_state_commit:0:7}}${color_reset}"
+  if [[ -n "$sync_state_root" && "$sync_state_root" != "$shared_context_root" ]]; then
+    echo "  ${color_dim}(that record was written against ${sync_state_root})${color_reset}"
+  fi
+
+  local index name state action listed=0
+  for index in "${!source_files[@]}"; do
+    state="${update_states[$index]}"
+    [[ "$state" == "updated" || "$state" == "added" ]] || continue
+    if (( ! listed )); then
+      echo
+      listed=1
+    fi
+    name="$(basename "${source_files[$index]}")"
+    action="${classified_actions[$index]}"
+    printf "  %-22s %s%-9s%s %s%s%s\n" \
+      "$name" \
+      "$color_yellow" "$state" "$color_reset" \
+      "$color_dim" "$(describe_liveness "$action")" "$color_reset"
+  done
+
+  local dropped_name
+  for dropped_name in "${dropped_command_names[@]}"; do
+    if (( ! listed )); then
+      echo
+      listed=1
+    fi
+    printf "  %-22s %s%-9s%s %s%s%s\n" \
+      "$dropped_name" \
+      "$color_yellow" "removed" "$color_reset" \
+      "$color_dim" "gone from the framework — delete the stale entry in $destination_directory" "$color_reset"
+  done
+
+  if (( ! listed )); then
+    echo
+    echo "  ${color_green}Nothing changed since your last sync.${color_reset}"
+  fi
+
+  print_update_commit_log
+  print_out_of_sync_detail
+}
+
+# Commit subjects are the closest thing to a changelog the framework has, and
+# read far better than a hash pair.
+# Every guard returns an explicit 0 because under `set -e` a bare `return` would
+# carry the failed test's status out and kill the script mid-report.
+print_update_commit_log() {
+  [[ -n "$sync_state_commit" ]] || return 0
+  command -v git >/dev/null 2>&1 || return 0
+  git -C "$shared_context_root" rev-parse --verify --quiet "${sync_state_commit}^{commit}" >/dev/null 2>&1 || return 0
+
+  local commit_log
+  commit_log="$(git -C "$shared_context_root" log --oneline "${sync_state_commit}..HEAD" -- \
+    "$source_directory" "$shared_context_root/framework/command-blocks.md" 2>/dev/null || true)"
+  [[ -n "$commit_log" ]] || return 0
+
+  echo
+  echo "  ${color_bold}Commits touching commands since then:${color_reset}"
+  local log_line
+  while IFS= read -r log_line; do
+    [[ -z "$log_line" ]] && continue
+    echo "    ${color_dim}${log_line}${color_reset}"
+  done <<<"$commit_log"
+}
+
+# Which commands are not yet reaching the user's sessions, named rather than
+# counted — the counts in the summary do not say which files to look at.
+print_out_of_sync_detail() {
+  local index action name note printed=0
+  for index in "${!source_files[@]}"; do
+    action="${classified_actions[$index]}"
+    [[ "$action" == "in_sync" ]] && continue
+    if (( ! printed )); then
+      echo
+      echo "${color_bold}Out of sync${color_reset} ${color_dim}(not what your sessions load):${color_reset}"
+      printed=1
+    fi
+    name="$(basename "${source_files[$index]}")"
+    note="${classified_notes[$index]}"
+    printf "  %-22s %s%-13s%s %s%s%s\n" \
+      "$name" \
+      "$(state_color "$action")" "$action" "$color_reset" \
+      "$color_dim" "$note" "$color_reset"
+  done
+
+  if (( printed )); then
+    echo
+    echo "  ${color_dim}Run 'apply' to sync these ('force' for copy_drift).${color_reset}"
+  fi
+}
+
 print_status_summary() {
   local in_sync_count=0 drift_count=0 missing_count=0
   local copy_in_sync_count=0 copy_drift_count=0 conflict_count=0
@@ -867,6 +1241,8 @@ print_status_summary() {
     fi
   fi
 
+  print_update_summary_line
+
   local repo_state repo_wired repo_total repo_absent repo_shared repo_note
   repo_state="$(count_repos_wired)"
   IFS='/' read -r repo_wired repo_total repo_absent repo_shared <<<"$repo_state"
@@ -889,6 +1265,7 @@ menu_entries=(
   "s|status|per-file states (compact)"
   "p|plan|plan with target paths and notes"
   "d|diff|unified diff for drifting files (optional: d <name>)"
+  "u|updates|commands that changed since your last sync"
   "a|apply|create symlinks for in_sync, missing, drift, copy_in_sync"
   "f|force|apply, plus replace copy_drift files (.bak backups first)"
   "r|refresh|re-scan the destination directory"
@@ -1133,6 +1510,7 @@ apply_changes_to_destination() {
   write_global_shared_context_permissions
   write_global_shared_context_hooks
   write_repo_wiring
+  write_sync_state
 
   echo
   echo "${color_bold}Applied ${color_green}${applied_count}${color_reset}${color_bold} change(s).${color_reset}"
@@ -1171,6 +1549,16 @@ print_help_screen() {
   echo "${color_dim}Files in the target directory that have no counterpart in${color_reset}"
   echo "${color_dim}framework/commands/ are never touched. Run 'status' to see them listed.${color_reset}"
   echo
+  echo "${color_bold}Command updates${color_reset} ${color_dim}(shown in 'updates'):${color_reset}"
+  echo
+  echo "  ${color_dim}Linked commands are symlinks, so a framework edit is live in your${color_reset}"
+  echo "  ${color_dim}sessions with no apply and no prompt. 'apply' records a content hash${color_reset}"
+  echo "  ${color_dim}per command in ${sync_state_file};${color_reset}"
+  echo "  ${color_dim}later runs compare against it and name what changed underneath you.${color_reset}"
+  echo "  ${color_yellow}updated${color_reset}         content changed since your last sync"
+  echo "  ${color_yellow}added${color_reset}           command did not exist at your last sync"
+  echo "  ${color_yellow}removed${color_reset}         recorded command is gone from the framework"
+  echo
   echo "${color_bold}Environment overrides:${color_reset}"
   echo "  ${color_cyan}SHARED_CONTEXT_ROOT${color_reset}   override the shared-context root"
   echo "                        ${color_dim}(default: this script's grandparent directory)${color_reset}"
@@ -1179,6 +1567,9 @@ print_help_screen() {
   echo "  ${color_cyan}CLAUDE_SETTINGS_FILE${color_reset}  override the global Claude settings file"
   echo "                        ${color_dim}(default: ~/.claude/settings.json — apply writes shared_context_root${color_reset}"
   echo "                        ${color_dim} and the shared-context permission bundle here)${color_reset}"
+  echo "  ${color_cyan}SHARED_CONTEXT_SYNC_STATE_FILE${color_reset}"
+  echo "                        override where the sync record is kept"
+  echo "                        ${color_dim}(default: alongside the settings file)${color_reset}"
   echo "  ${color_cyan}NO_COLOR${color_reset}              set to disable color output"
 }
 
@@ -1188,6 +1579,15 @@ echo "${color_bold}setup-claude.sh${color_reset} ${color_dim}— link framework 
 echo
 reclassify_destination_state
 print_status_summary
+
+# Unprompted, because a summary line the user has to decode into a keystroke is
+# not a notification and these are changes they are already running.
+if (( ! sync_state_present )) || (( $(count_changed_commands) > 0 )); then
+  echo
+  print_horizontal_rule
+  print_updates_detail
+fi
+
 echo
 print_menu
 
@@ -1214,6 +1614,9 @@ while true; do
       ;;
     d|diff)
       print_diff_for_drifting "$remaining_input"
+      ;;
+    u|updates)
+      print_updates_detail
       ;;
     a|apply)
       apply_changes_to_destination 0
