@@ -163,18 +163,16 @@ reclassify_destination_state() {
 
 # ---- sync record ----
 #
-# The destination states above answer "is the link wired?". They cannot answer
-# "did the thing on the other end of the link change?" — and because commands
-# are symlinks, that is the question that actually bites. An edit to
-# framework/commands/tighten.md is live in every session the moment it lands:
-# no apply needed, so no apply run, so no notice. /tighten changed materially
-# under everyone who had already run this script and nobody was told.
+# The destination states above answer "is the link wired?", never "did the thing
+# on the other end of the link change?" — and because commands are symlinks, an
+# edit to framework/commands/tighten.md is live in every session the moment it
+# lands, with no apply run to announce it, which is how /tighten changed
+# materially under everyone who had already run this script.
 #
-# The record closes that hole. Apply stamps a content hash per command (plus
-# the framework HEAD commit) into $sync_state_file, so the next run can name
-# every command that changed underneath the user since. Hash-based rather than
-# mtime-based so a `git pull` that rewrites a file to identical bytes stays
-# quiet, and rather than git-based so it still works in a copied checkout.
+# Apply stamps a content hash per command (plus the framework HEAD commit) into
+# $sync_state_file so the next run can name what changed since. Hashed rather
+# than mtime-compared so a `git pull` that rewrites a file to identical bytes
+# stays quiet, and rather than git-compared so a copied checkout still works.
 #
 # Indexes in source_hashes and update_states line up with source_files.
 #
@@ -192,8 +190,8 @@ sync_state_commit=""
 sync_state_root=""
 update_tracking_available=0
 
-# Short content hash of one command file. Truncated to 12 hex chars: this is a
-# change detector, not a security boundary, and the record stays readable.
+# Truncated to 12 hex chars: this is a change detector, not a security boundary,
+# and the record stays readable.
 hash_command_file() {
   if command -v shasum >/dev/null 2>&1; then
     shasum -a 256 -- "$1" | cut -c1-12
@@ -202,9 +200,12 @@ hash_command_file() {
   fi
 }
 
-# Emits "meta\t<root>\t<synced_at>\t<commit>" then one "cmd\t<name>\t<hash>"
-# row per recorded command. No output at all when the record is absent or
-# unreadable, which the caller reads as "never synced".
+# Emits "<kind>\t<key>\t<value>" rows: one "meta" row per record field, then one
+# "cmd" row per recorded command. Every row carries the value last and nothing
+# after it, because tab is IFS whitespace and an empty middle field would
+# collapse and shift each later field one slot left.
+# No output at all when the record is absent or unreadable, which the caller
+# reads as "never synced".
 read_sync_state() {
   [[ -f "$sync_state_file" ]] || return 0
   command -v python3 >/dev/null 2>&1 || return 0
@@ -223,11 +224,9 @@ commands = data.get("commands")
 if not isinstance(commands, dict):
     commands = {}
 
-print("meta\t%s\t%s\t%s" % (
-    data.get("shared_context_root", ""),
-    data.get("synced_at", ""),
-    data.get("framework_commit", ""),
-))
+print("meta\troot\t%s" % data.get("shared_context_root", ""))
+print("meta\tsynced_at\t%s" % data.get("synced_at", ""))
+print("meta\tcommit\t%s" % data.get("framework_commit", ""))
 for name in sorted(commands):
     print("cmd\t%s\t%s" % (name, commands[name]))
 PY
@@ -249,19 +248,21 @@ reclassify_update_state() {
   fi
 
   local recorded_names=() recorded_hashes=()
-  local row_kind row_name row_hash row_extra
+  local row_kind row_key row_value
   if (( update_tracking_available )); then
-    while IFS=$'\t' read -r row_kind row_name row_hash row_extra; do
+    while IFS=$'\t' read -r row_kind row_key row_value; do
       case "$row_kind" in
         meta)
           sync_state_present=1
-          sync_state_root="$row_name"
-          sync_state_synced_at="$row_hash"
-          sync_state_commit="$row_extra"
+          case "$row_key" in
+            root)      sync_state_root="$row_value" ;;
+            synced_at) sync_state_synced_at="$row_value" ;;
+            commit)    sync_state_commit="$row_value" ;;
+          esac
           ;;
         cmd)
-          recorded_names+=("$row_name")
-          recorded_hashes+=("$row_hash")
+          recorded_names+=("$row_key")
+          recorded_hashes+=("$row_value")
           ;;
       esac
     done < <(read_sync_state)
@@ -317,8 +318,15 @@ count_update_state() {
   printf '%s' "$total"
 }
 
-# Whether a changed command is already reaching the user's sessions. A symlink
-# means yes — which is exactly why the change needs announcing.
+# Everything that moved under the user since the last sync, in one number.
+count_changed_commands() {
+  printf '%s' "$(( $(count_update_state updated) \
+    + $(count_update_state added) \
+    + ${#dropped_command_names[@]} ))"
+}
+
+# A symlink means the change is already reaching the user's sessions — which is
+# exactly why it needs announcing.
 describe_liveness() {
   case "$1" in
     in_sync)      printf 'live now — sessions already use the new version' ;;
@@ -327,12 +335,11 @@ describe_liveness() {
     missing)      printf 'not live — apply will link it' ;;
     copy_drift)   printf 'not live — local copy differs; force to take it' ;;
     conflict)     printf 'not live — conflict at destination; fix by hand' ;;
-    *)            printf '' ;;
   esac
 }
 
-# Stamp the current source state as acknowledged. Called at the end of apply,
-# so the record only ever moves forward once the user has seen the report.
+# Stamp the current source state as acknowledged — last in apply, so the record
+# only ever moves forward once the user has seen the report.
 write_sync_state() {
   if (( ! update_tracking_available )); then
     printf "  %-22s %s%s%s %s%s%s\n" \
@@ -343,17 +350,19 @@ write_sync_state() {
   fi
 
   local changed_count
-  changed_count=$(( $(count_update_state updated) + $(count_update_state added) + ${#dropped_command_names[@]} ))
+  changed_count="$(count_changed_commands)"
 
   local timestamp framework_commit pairs=() index name
   timestamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   framework_commit="$(git -C "$shared_context_root" rev-parse HEAD 2>/dev/null || true)"
+  # Re-hash rather than reusing the startup hashes: write_command_blocks runs
+  # earlier in the same apply and may have rewritten a command file, and a
+  # pre-stamp hash would report that command as "updated" on every later run.
   for index in "${!source_files[@]}"; do
     name="$(basename "${source_files[$index]}")"
-    pairs+=("$name=${source_hashes[$index]}")
+    pairs+=("$name=$(hash_command_file "${source_files[$index]}")")
   done
 
-  mkdir -p -- "$(dirname -- "$sync_state_file")"
   python3 - "$sync_state_file" "$shared_context_root" "$timestamp" "$framework_commit" "${pairs[@]}" <<'PY'
 import json, os, sys
 path, root, synced_at, commit = sys.argv[1:5]
@@ -1028,8 +1037,8 @@ print_horizontal_rule() {
 
 # ---- printers ----
 
-# One line in the status summary. Deliberately loud when there are updates:
-# these are changes the user is already running, not changes they can choose.
+# Deliberately loud when there are updates: these are changes the user is
+# already running, not changes they can choose.
 print_update_summary_line() {
   if (( ! update_tracking_available )); then
     echo "  ${color_yellow}command updates${color_reset} ${color_dim}not tracked (needs python3 and shasum)${color_reset}"
@@ -1119,11 +1128,9 @@ print_updates_detail() {
 }
 
 # Commit subjects are the closest thing to a changelog the framework has, and
-# they read far better than a hash pair. Only possible when the record carries
-# a commit that still exists in this checkout.
-# Every guard returns an explicit 0: this runs under `set -e`, and a bare
-# `return` after a failed test carries that failure status out of the function,
-# which reads as an error and kills the script mid-report.
+# read far better than a hash pair.
+# Every guard returns an explicit 0 because under `set -e` a bare `return` would
+# carry the failed test's status out and kill the script mid-report.
 print_update_commit_log() {
   [[ -n "$sync_state_commit" ]] || return 0
   command -v git >/dev/null 2>&1 || return 0
@@ -1573,11 +1580,9 @@ echo
 reclassify_destination_state
 print_status_summary
 
-# Unprompted at startup when there is something to say. A summary line the user
-# has to decode into a keystroke is not a notification — and these are changes
-# they are already running, so they should not have to ask.
-if (( ! sync_state_present )) \
-  || (( $(count_update_state updated) + $(count_update_state added) + ${#dropped_command_names[@]} > 0 )); then
+# Unprompted, because a summary line the user has to decode into a keystroke is
+# not a notification and these are changes they are already running.
+if (( ! sync_state_present )) || (( $(count_changed_commands) > 0 )); then
   echo
   print_horizontal_rule
   print_updates_detail
